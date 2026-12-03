@@ -11,25 +11,15 @@ HOST="ubuntu@106.55.34.227"
 SSHOPT=(-i ~/.ssh/wbserver -o IdentitiesOnly=yes -o BatchMode=yes)
 SRC="/home/ubuntu/qichi-site-src"
 
-MEDIA_ARG="${1:-}"
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 
-# 服务器是内容的唯一来源：整目录替换，本地多出来的文章/附件会被清掉
-if [ "$MEDIA_ARG" = "--media" ]; then
-  echo "==> 1/3 拉回服务器上的文章与附件（覆盖本地）"
-  ssh "${SSHOPT[@]}" "$HOST" "tar czf - -C $SRC content static/media 2>/dev/null" | tar xzf - -C "$TMP"
-  rm -rf content static/media
-  mv "$TMP/content" content
-  if [ -d "$TMP/static/media" ]; then mv "$TMP/static/media" static/media; fi
-else
-  echo "==> 1/3 拉回服务器上的文章（覆盖本地；附件要加 --media）"
-  ssh "${SSHOPT[@]}" "$HOST" "tar czf - -C $SRC content" | tar xzf - -C "$TMP"
-  mkdir -p content/posts
-  rm -rf content
-  mv "$TMP/content" content
-  mkdir -p content/posts
-fi
+# 文章只在服务器上：整目录替换，本地多出来的会被清掉
+echo "==> 1/3 拉回服务器上的文章（覆盖本地）"
+ssh "${SSHOPT[@]}" "$HOST" "tar czf - -C $SRC content" | tar xzf - -C "$TMP"
+rm -rf content
+mv "$TMP/content" content
+mkdir -p content/posts
 touch content/posts/.gitkeep
 
 echo "==> 2/3 上传源码"

@@ -83,7 +83,7 @@ URL 由 `slug` 决定（`/posts/<slug>/`），文件名只影响排序。
 - 支持 png / jpg / gif / webp，单张上限 8MB；
 - 图片没有压缩处理（服务器上没装图像库），大图请自己先压一下；
 - 手动放图也可以：把文件丢进 `static/media/`，部署后路径就是 `/assets/media/文件名`；
-- `deploy.sh` 会连同 `content/` 一起把服务器上的图片拉回本地，避免只在服务器上存在。
+- 附件只存在服务器上（`static/media/`），**不下载到本地、不进 git**；部署只同步 `content/` 和代码。
 
 
 ## 音频与视频
@@ -148,7 +148,7 @@ URL 由 `slug` 决定（`/posts/<slug>/`），文件名只影响排序。
 
 `deploy.sh` 现在不在本机构建，而是：
 
-1. 先把服务器上的 `content/` 拉回来（浏览器里写过的文章）；
+1. 先把服务器上的 `content/` 拉回来并**整目录覆盖**本地（服务器是唯一来源）；
 2. 上传源码到 `~/qichi-site-src`；
 3. 在服务器上 `python3 build.py`，成功后才切换 `current` 软链。
 
