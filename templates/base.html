@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#ffffff">
+<title>{{title}}</title>
+<meta name="description" content="{{description}}">
+<link rel="canonical" href="{{canonical}}">
+<meta property="og:type" content="website">
+<meta property="og:title" content="{{title}}">
+<meta property="og:description" content="{{description}}">
+<meta property="og:url" content="{{canonical}}">
+<meta property="og:site_name" content="{{site_title}}">
+<link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+<script>
+(function () {
+  var KEY = 'qichi-theme', root = document.documentElement;
+  var DARK = '#17122b', LIGHT = '#ffffff';
+  var ICON_MOON = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="M20.5 14.4A8.6 8.6 0 0 1 9.6 3.5a8.6 8.6 0 1 0 10.9 10.9z"/></svg>';
+  var ICON_SUN = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.6v2.2M12 19.2v2.2M2.6 12h2.2M19.2 12h2.2M5.4 5.4l1.6 1.6M17 17l1.6 1.6M18.6 5.4L17 7M7 17l-1.6 1.6"/></svg>';
+  var ICON_MOON = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="M20.5 14.4A8.6 8.6 0 0 1 9.6 3.5a8.6 8.6 0 1 0 10.9 10.9z"/></svg>';
+  var ICON_SUN = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.6v2.2M12 19.2v2.2M2.6 12h2.2M19.2 12h2.2M5.4 5.4l1.6 1.6M17 17l1.6 1.6M18.6 5.4L17 7M7 17l-1.6 1.6"/></svg>';
+  window.qichiApplyTheme = function (t) {
+    root.setAttribute('data-theme', t);
+    var meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', t === 'dark' ? DARK : LIGHT);
+    var wm = document.querySelector('.wordmark');
+    if (wm) wm.src = (t === 'dark' ? '/assets/wave-dark.svg' : '/assets/wave.svg');
+    var b = document.getElementById('theme-toggle');
+    if (b) {
+      b.innerHTML = (t === 'dark' ? ICON_SUN : ICON_MOON);
+      b.setAttribute('aria-label', t === 'dark' ? '切换到日间模式' : '切换到夜间模式');
+    }
+    try { window.dispatchEvent(new CustomEvent('themechange', { detail: t })); } catch (e) {}
+  };
+  var saved = null;
+  try { saved = localStorage.getItem(KEY); } catch (e) {}
+  window.qichiApplyTheme(saved === 'dark' ? 'dark' : 'light');
+  document.addEventListener('DOMContentLoaded', function () {
+    window.qichiApplyTheme(root.getAttribute('data-theme') === 'dark' ? 'dark' : 'light');
+    var b = document.getElementById('theme-toggle');
+    if (!b) return;
+    b.addEventListener('click', function () {
+      var next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+      try { localStorage.setItem(KEY, next); } catch (e) {}
+      window.qichiApplyTheme(next);
+    });
+  });
+})();
+</script>
+<link rel="stylesheet" href="/assets/style.css">
+<link rel="stylesheet" href="/assets/katex/katex.min.css">
+<script defer src="/assets/katex/katex.min.js"></script>
+<script defer src="/assets/katex/contrib/auto-render.min.js"></script>
+<script defer src="/assets/blocks.js"></script>
+<script defer src="/assets/toc.js"></script>
+</head>
+<body class="{{body_class}}" data-bg="{{body_class}}">
+<canvas id="world" class="page-canvas" aria-hidden="true"></canvas>
+
+<header class="site wrap">
+  <a class="brand" href="/"><span class="brand-mark" aria-hidden="true">▦</span><span>QICHI</span></a>
+  <nav aria-label="主导航">
+    <a href="/posts/"{{nav_posts}}>文章</a>
+    <button class="theme-toggle" id="theme-toggle" type="button" aria-label="切换到夜间模式">☾</button>
+  </nav>
+</header>
+
+{{content}}
+
+<footer class="foot wrap">
+  <div class="foot-right">
+    <a href="https://beian.miit.gov.cn/" target="_blank" rel="noopener">晋ICP备2026015288号-1</a>
+    <a class="gongan" href="https://beian.mps.gov.cn/#/query/webSearch?code=14010502990845" target="_blank" rel="noopener"><img src="/assets/beian.png" alt="" width="20" height="20">晋公网安备14010502990845号</a>
+  </div>
+</footer>
+
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+  var root = document.querySelector('.prose');
+  if (!root || !window.renderMathInElement) return;
+  renderMathInElement(root, {
+    delimiters: [
+      { left: '$$', right: '$$', display: true },
+      { left: '\\[', right: '\\]', display: true },
+      { left: '$',  right: '$',  display: false },
+      { left: '\\(', right: '\\)', display: false }
+    ],
+    throwOnError: false,
+    ignoredTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code', 'option']
+  });
+});
+</script>
+<script>
+(function () {
+  var header = document.querySelector('header.site');
+  if (!header) return;
+  var last = window.scrollY, ticking = false;
+  function onScroll() {
+    if (ticking) return;
+    ticking = true;
+    requestAnimationFrame(function () {
+      ticking = false;
+      var y = window.scrollY;
+      if (window.innerWidth > 760) { header.classList.remove('is-hidden'); last = y; return; }
+      if (y < 90) { header.classList.remove('is-hidden'); }
+      else if (y > last + 6) { header.classList.add('is-hidden'); }
+      else if (y < last - 6) { header.classList.remove('is-hidden'); }
+      last = y;
+    });
+  }
+  window.addEventListener('scroll', onScroll, { passive: true });
+  window.addEventListener('resize', function () {
+    if (window.innerWidth > 760) header.classList.remove('is-hidden');
+  }, { passive: true });
+})();
+</script>
+</body>
+</html>

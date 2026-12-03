@@ -1,0 +1,709 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""qichi.online 文章后台
+
+只监听内网（docker 网桥），外网由 Caddy 的 Basic Auth 把守。
+- GET  /admin/            后台页面
+- GET  /admin/api/list    文章列表
+- GET  /admin/api/get     读取一篇
+- POST /admin/api/save    保存（新建或更新）→ 重新构建并切版本
+- POST /admin/api/delete  删除（移到 _trash）→ 重新构建并切版本
+"""
+from __future__ import annotations
+
+import base64
+import json
+import os
+import re
+import shutil
+import sys
+import subprocess
+import threading
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, unquote, urlparse
+
+SRC = Path.home() / "qichi-site-src"
+POSTS = SRC / "content" / "posts"
+BASE = Path.home() / "blog" / "caddy" / "config" / "qichi-site"
+RELEASES = BASE / "releases"
+CURRENT = BASE / "current"
+HOST, PORT = "172.20.0.1", 8787
+
+CSRF = "qichi-admin-v1"
+NL, CR = chr(10), chr(13)
+def _find_ffmpeg() -> str | None:
+    """优先用 imageio-ffmpeg 带的静态新版（系统自带的 4.4 有些编码解不了）。"""
+    import glob
+    cands = sorted(glob.glob(str(Path.home() / ".local/lib/python3*/site-packages/imageio_ffmpeg/binaries/ffmpeg-linux*")))
+    if cands:
+        return cands[-1]
+    return shutil.which("ffmpeg")
+
+
+FFMPEG = _find_ffmpeg()
+BUILD_LOCK = threading.Lock()
+
+PAGE = """<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>文章后台 · qichi.online</title>
+<style>
+:root{--bg:#fff;--fg:#1e1b26;--muted:#6b6380;--line:#1e1b2614;--accent:#c2410c;--gold:#e8590c}
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.7 system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+     color:var(--fg);background:var(--bg)}
+header{display:flex;align-items:center;justify-content:space-between;padding:14px 20px;border-bottom:1px solid var(--line)}
+header b{font-weight:600;letter-spacing:.08em}
+main{display:grid;grid-template-columns:280px 1fr;min-height:calc(100vh - 53px)}
+aside{border-right:1px solid var(--line);padding:12px;overflow:auto;max-height:calc(100vh - 53px)}
+aside a{display:block;padding:9px 10px;border-radius:6px;color:inherit;text-decoration:none;font-size:13px}
+aside a:hover{background:#1e1b2608}
+aside a.on{background:#1e1b2606;outline:1px solid var(--line)}
+aside .d{font:10px/1 ui-monospace,monospace;color:var(--muted);letter-spacing:.1em;margin-top:3px}
+section{padding:20px 22px;max-width:900px}
+label{display:block;font-size:11px;letter-spacing:.1em;color:var(--muted);margin:0 0 5px}
+input,textarea{width:100%;border:1px solid var(--line);border-radius:6px;padding:9px 11px;font:inherit;color:inherit;background:#fff}
+.pad{display:flex;align-items:center;gap:10px;margin-bottom:8px}
+.pad button{font-size:12px;padding:6px 12px}
+.chk{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);cursor:pointer;letter-spacing:0}
+.chk input{width:auto;margin:0}
+#upstate{font-size:11px;color:var(--muted)}
+label .hint{color:#a9a2b8;margin-left:8px;letter-spacing:0}
+textarea{min-height:52vh;line-height:1.75;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;resize:vertical}
+.row{display:flex;gap:12px;margin-bottom:14px}
+.row>div{flex:1}
+button{border:1px solid var(--line);background:#fff;color:inherit;border-radius:6px;padding:8px 14px;font:inherit;cursor:pointer}
+button:hover{border-color:var(--gold);color:var(--gold)}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+button.primary:hover{background:#a3350a;color:#fff}
+button.danger:hover{border-color:#c00;color:#c00}
+.actions{display:flex;gap:10px;align-items:center;margin-top:16px}
+#msg{font-size:12px;color:var(--muted)}
+#msg.ok{color:#0a7a3d}#msg.err{color:#c00}
+@media(max-width:760px){main{grid-template-columns:1fr}aside{border-right:0;border-bottom:1px solid var(--line);max-height:38vh}}
+</style></head><body>
+<header><b>文章后台</b>
+  <span>
+    <input type="file" id="up" accept=".md,.markdown,text/markdown" multiple hidden onchange="upload(event)">
+    <button onclick="document.getElementById('up').click()">↑ 上传 .md</button>
+    <button onclick="neu()">＋ 新建</button>
+  </span>
+</header>
+<main>
+  <aside id="list"></aside>
+  <section>
+    <div class="row">
+      <div style="flex:2"><label>标题</label><input id="title" placeholder="文章标题"></div>
+      <div><label>日期</label><input id="date" placeholder="2026-12-03"></div>
+    </div>
+    <div class="row">
+      <div><label>URL 片段（英文/数字/连字符）</label><input id="slug" placeholder="power-topology"></div>
+      <div><label>摘要（列表页显示）</label><input id="summary" placeholder="一句话"></div>
+    </div>
+    <label>正文（Markdown）<span class="hint">图片可直接粘贴或拖进编辑框</span></label>
+    <div class="pad">
+      <input type="file" id="img" accept="image/png,image/jpeg,image/gif,image/webp,audio/*,video/mp4,video/webm,video/quicktime" hidden onchange="pickMedia(event)" multiple>
+      <button type="button" onclick="document.getElementById('img').click()">＋ 图片 / 音频 / 视频</button>
+      <label class="chk"><input type="checkbox" id="imgCompress" checked><span>压缩图片</span></label>
+      <span id="upstate"></span>
+    </div>
+    <textarea id="body" placeholder="支持 $行内公式$、$$行间公式$$、表格、代码块"></textarea>
+    <div class="actions">
+      <button class="primary" onclick="save()">保存并发布</button>
+      <button class="danger" onclick="del()">删除</button>
+      <span id="msg"></span>
+    </div>
+  </section>
+</main>
+<script>
+const CSRF = "%CSRF%";
+let cur = null, posts = [];
+const $ = id => document.getElementById(id);
+const msg = (t, k) => { const m = $("msg"); m.textContent = t; m.className = k || ""; };
+
+async function api(p, opt) {
+  opt = opt || {};
+  opt.headers = Object.assign({"X-Admin-Token": CSRF, "Content-Type": "application/json"}, opt.headers || {});
+  const r = await fetch(p, opt);
+  if (!r.ok) throw new Error((await r.text()) || r.status);
+  return r.headers.get("content-type")?.includes("json") ? r.json() : r.text();
+}
+
+function render() {
+  $("list").innerHTML = posts.map(p =>
+    `<a href="#" data-f="${p.file}" class="${cur === p.file ? "on" : ""}">${p.title}<div class="d">${p.date} · ${p.slug}</div></a>`
+  ).join("") || '<div class="d">还没有文章</div>';
+  [...$("list").querySelectorAll("a")].forEach(a => a.onclick = e => { e.preventDefault(); open(a.dataset.f); });
+}
+
+async function load() { posts = await api("/admin/api/list"); render(); }
+
+async function open(f) {
+  const d = await api("/admin/api/get?file=" + encodeURIComponent(f));
+  cur = d.file;
+  $("title").value = d.title; $("date").value = d.date; $("slug").value = d.slug;
+  $("summary").value = d.summary; $("body").value = d.body;
+  render(); msg("已打开 " + d.file);
+}
+
+function neu() {
+  cur = null;
+  const t = new Date();
+  $("title").value = ""; $("summary").value = ""; $("body").value = "";
+  $("date").value = t.toISOString().slice(0, 10);
+  $("slug").value = "";
+  api("/admin/api/next-slug").then(function (d) { $("slug").value = d.slug; })
+    .catch(function () {});
+  render(); msg("新建：URL 默认按顺序排，想自己定就改");
+  $("title").focus();
+}
+
+function insertAtCursor(text) {
+  const t = $("body"), p = t.selectionStart || 0, e = t.selectionEnd || 0;
+  t.value = t.value.slice(0, p) + text + t.value.slice(e);
+  t.selectionStart = t.selectionEnd = p + text.length;
+  t.focus();
+}
+
+async function uploadImage(file) {
+  if (!/^image\/(png|jpeg|gif|webp)$/.test(file.type)) throw new Error("只支持 png / jpg / gif / webp");
+  if (file.size > 8 * 1024 * 1024) throw new Error("图片超过 8MB");
+  const data = await new Promise((res, rej) => {
+    const fr = new FileReader();
+    fr.onload = () => res(fr.result);
+    fr.onerror = () => rej(new Error("读取失败"));
+    fr.readAsDataURL(file);
+  });
+  const compress = document.getElementById("imgCompress") ? document.getElementById("imgCompress").checked : true;
+  const r = await api("/admin/api/image", {method: "POST", body: JSON.stringify({name: file.name, data: data, compress: compress})});
+  insertAtCursor(`![${file.name.replace(/\.[^.]+$/, "")}](${r.url})`);
+  return r.url;
+}
+
+function mediaSnippet(url, file) {
+  var kind = (file.type || "").split("/")[0];
+  if (kind === "audio") return `<audio controls preload="none" src="${url}"></audio>`;
+  if (kind === "video") return `<video controls playsinline preload="metadata" src="${url}"></video>`;
+  return `![${file.name.replace(/\.[^.]+$/, "")}](${url})`;
+}
+
+async function uploadFile(file) {
+  var kind = (file.type || "").split("/")[0];
+  if (kind === "image") {                       // 图片走 base64，和粘贴共用一条路
+    return await uploadImage(file);
+  }
+  var r = await fetch("/admin/api/media", {
+    method: "POST",
+    headers: {"X-Admin-Token": CSRF, "Content-Type": file.type, "X-File-Name": encodeURIComponent(file.name)},
+    body: file
+  });
+  if (!r.ok) throw new Error((await r.text()) || r.status);
+  var j = await r.json();
+  insertAtCursor(mediaSnippet(j.url, file));
+  return j;
+}
+
+function humanSize(n) {
+  if (!n) return "0";
+  if (n < 1024) return n + "B";
+  if (n < 1024 * 1024) return Math.round(n / 1024) + "KB";
+  return (n / 1024 / 1024).toFixed(1) + "MB";
+}
+
+async function pickMedia(ev) {
+  var files = [...ev.target.files];
+  ev.target.value = "";
+  for (var i = 0; i < files.length; i++) {
+    var f = files[i];
+    var kind = (f.type || "").split("/")[0];
+    var wait = kind === "image" ? "" : "（服务器转码压缩中，大文件可能要几分钟）";
+    $("upstate").textContent = "上传中 " + humanSize(f.size) + " " + wait;
+    try {
+      var j = await uploadFile(f);
+      var t = "已插入 ✓";
+      if (j && j.before) {
+        t += "  " + humanSize(j.before);
+        if (j.after) t += " → " + humanSize(j.after);
+      }
+      if (j && j.warn) t += "  （" + j.warn + "）";
+      $("upstate").textContent = t;
+    } catch (e) { $("upstate").textContent = "失败：" + e.message; break; }
+  }
+  setTimeout(function () { $("upstate").textContent = ""; }, 6000);
+}
+
+// 粘贴图片
+$("body").addEventListener("paste", async function (ev) {
+  const item = [...(ev.clipboardData?.items || [])].find(i => i.type.startsWith("image/"));
+  if (!item) return;
+  ev.preventDefault();
+  $("upstate").textContent = "上传中…";
+  try { await uploadImage(item.getAsFile()); $("upstate").textContent = "已插入 ✓"; }
+  catch (e) { $("upstate").textContent = "失败：" + e.message; }
+});
+
+// 拖拽图片
+$("body").addEventListener("drop", async function (ev) {
+  const f = ev.dataTransfer?.files?.[0];
+  if (!f || !/^(image|audio|video)\//.test(f.type || "")) return;
+  ev.preventDefault();
+  $("upstate").textContent = "上传中…";
+  try { await uploadFile(f); $("upstate").textContent = "已插入 ✓"; }
+  catch (e) { $("upstate").textContent = "失败：" + e.message; }
+});
+$("body").addEventListener("dragover", function (ev) { ev.preventDefault(); });
+
+async function save() {
+  msg("保存中…");
+  try {
+    const d = await api("/admin/api/save", {method: "POST", body: JSON.stringify({
+      file: cur, title: $("title").value, date: $("date").value, slug: $("slug").value,
+      summary: $("summary").value, body: $("body").value
+    })});
+    cur = d.file; await load(); await open(cur);
+    msg("已保存并发布 · " + d.url, "ok");
+  } catch (e) { msg("失败：" + e.message, "err"); }
+}
+
+async function del() {
+  if (!cur) return msg("先选一篇文章", "err");
+  if (!confirm("删除《" + $("title").value + "》？会从线上撤下（文件移到 _trash）")) return;
+  try {
+    var r = await api("/admin/api/delete", {method: "POST", body: JSON.stringify({file: cur})});
+    cur = null; $("title").value = $("slug").value = $("summary").value = $("body").value = "";
+    await load();
+    var extra = (r && r.media_removed && r.media_removed.length) ? ("，顺带清掉 " + r.media_removed.length + " 个没人引用的附件") : "";
+    msg("已删除" + extra, "ok");
+  } catch (e) { msg("失败：" + e.message, "err"); }
+}
+
+async function upload(ev) {
+  const files = [...ev.target.files];
+  if (!files.length) return;
+  let ok = 0; const bad = [];
+  msg("上传中…");
+  for (const f of files) {
+    try {
+      const text = await f.text();
+      await api("/admin/api/upload", {method: "POST", body: JSON.stringify({name: f.name, text: text})});
+      ok++;
+    } catch (e) { bad.push(f.name + "：" + e.message); }
+  }
+  ev.target.value = "";
+  await load();
+  msg(bad.length ? `成功 ${ok} 个，失败 ${bad.length} 个 —— ${bad.join("；")}` : `已上传 ${ok} 个文件`, bad.length ? "err" : "ok");
+  if (!bad.length && posts[0]) open(posts[0].file);
+}
+
+load().then(() => { if (posts[0]) open(posts[0].file); });
+</script>
+</body></html>
+"""
+
+
+def parse_md(text: str) -> tuple[dict, str]:
+    """拆 front-matter，返回 (meta, 正文)。文件里没有 front-matter 也能用。"""
+    meta, body = {}, text
+    if text.startswith("---"):
+        end = text.find(NL + "---", 3)
+        if end > 0:
+            for line in text[3:end].strip().splitlines():
+                if ":" in line:
+                    k, v = line.split(":", 1)
+                    meta[k.strip()] = v.strip().strip('"').strip("'")
+            body = text[end + 4:].lstrip(NL)
+    return meta, body
+
+
+def optimize_image(src: Path) -> tuple[Path, dict]:
+    """等比缩到 1600px 宽以内并重新编码；动图/失败则原样保留。"""
+    try:
+        from PIL import Image
+    except ImportError:
+        return src, {"warn": "服务器未装 Pillow，图片未压缩"}
+    before = src.stat().st_size
+    try:
+        im = Image.open(src)
+        if getattr(im, "is_animated", False):
+            return src, {}                      # GIF 动图不动它
+        im.load()
+        w, h = im.size
+        if w > 1600:
+            im = im.resize((1600, max(1, round(h * 1600 / w))), Image.LANCZOS)
+        alpha = im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info)
+        ext = ".webp" if alpha else ".jpg"
+        out = src.with_name(src.stem + ".opt" + ext)
+        if alpha:
+            im.save(out, "WEBP", quality=88, method=4)
+        else:
+            im.convert("RGB").save(out, "JPEG", quality=82, optimize=True, progressive=True)
+        if out.stat().st_size >= before:
+            out.unlink(missing_ok=True)
+            return src, {"after": before}
+        final = src.with_suffix(ext)
+        src.unlink(missing_ok=True)
+        out.replace(final)
+        return final, {"after": final.stat().st_size}
+    except Exception:
+        return src, {"warn": "图片压缩失败，保留原图"}
+
+
+def media_refs(text: str) -> set[str]:
+    return set(re.findall(r"/assets/media/([A-Za-z0-9._-]+)", text))
+
+
+def drop_media(refs: set[str]) -> list[str]:
+    """真删：把「被删文章引用过、且没有别的文章再引用」的附件直接 unlink。"""
+    if not refs:
+        return []
+    used: set[str] = set()
+    for q in POSTS.glob("*.md"):
+        used |= media_refs(q.read_text(encoding="utf-8"))
+    media = SRC / "static" / "media"
+    removed = []
+    for name in sorted(refs - used):
+        f = media / name
+        if f.is_file():
+            size = f.stat().st_size
+            f.unlink()
+            removed.append(f"{name} ({size} 字节)")
+    return removed
+
+
+def transcode(src: Path, kind: str) -> tuple[Path, dict]:
+    """上传后压缩：视频转 720p H.264、音频转 128k mp3。失败就保留原文件。"""
+    if not FFMPEG:
+        return src, {}
+    final = src.with_suffix(".mp4" if kind == "video" else ".mp3")
+    tmp = src.with_name(src.stem + ".tmp" + final.suffix)   # 不能和输入同路径，否则 ffmpeg 直接报错
+    if kind == "video":
+        cmd = [FFMPEG, "-y", "-v", "error", "-ignore_unknown", "-i", str(src),
+               "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn",
+               "-vf", "scale='min(1280,iw)':-2",
+               "-c:v", "libx264", "-preset", "veryfast", "-crf", "28",
+               "-maxrate", "1500k", "-bufsize", "3000k",
+               "-pix_fmt", "yuv420p",
+               "-c:a", "aac", "-b:a", "96k", "-ac", "2",
+               "-movflags", "+faststart", str(tmp)]
+    else:
+        cmd = [FFMPEG, "-y", "-v", "error", "-i", str(src),
+               "-vn", "-c:a", "libmp3lame", "-b:a", "128k", str(tmp)]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=2400)
+    except subprocess.TimeoutExpired:
+        tmp.unlink(missing_ok=True)
+        return src, {"warn": "压缩超时，保留原文件"}
+    if r.returncode != 0 or not tmp.exists() or tmp.stat().st_size == 0:
+        err = (r.stderr or "").strip().splitlines()
+        tmp.unlink(missing_ok=True)
+        return src, {"warn": "压缩失败，保留原文件", "err": err[-1] if err else ""}
+    after = tmp.stat().st_size
+    src.unlink(missing_ok=True)
+    tmp.replace(final)
+    return final, {"after": after}
+
+
+def next_slug() -> str:
+    """没手填 URL 时按顺序往后排：已有 1/2/3 就给 4。"""
+    nums = []
+    for q in POSTS.glob("*.md"):
+        m = read_post(q)
+        sl = m.get("slug", "")
+        if sl.isdigit():
+            nums.append(int(sl))
+    return str(max(nums) + 1) if nums else str(len(list(POSTS.glob("*.md"))) + 1)
+
+
+def read_post(path: Path) -> dict:
+    text = path.read_text(encoding="utf-8")
+    meta, body = {}, text
+    if text.startswith("---"):
+        end = text.find("\n---", 3)
+        if end > 0:
+            for line in text[3:end].strip().splitlines():
+                if ":" in line:
+                    k, v = line.split(":", 1)
+                    meta[k.strip()] = v.strip()
+            body = text[end + 4:].lstrip("\n")
+    return {
+        "file": path.name,
+        "title": meta.get("title", path.stem),
+        "slug": meta.get("slug", path.stem),
+        "date": meta.get("date", ""),
+        "summary": meta.get("summary", ""),
+        "body": body,
+    }
+
+
+def rebuild() -> str:
+    """构建 + 切版本，返回新版本号。失败抛异常，线上保持旧版本。"""
+    with BUILD_LOCK:
+        r = subprocess.run(["python3", "build.py"], cwd=SRC, capture_output=True, text=True)
+        if r.returncode:
+            raise RuntimeError("构建失败：" + (r.stderr or r.stdout)[-400:])
+        ver = datetime.now().strftime("%Y%m%d-%H%M%S")
+        dest = RELEASES / ver
+        if dest.exists():
+            shutil.rmtree(dest)
+        shutil.copytree(SRC / "out", dest)
+        tmp = BASE / ".current.tmp"
+        if tmp.exists() or tmp.is_symlink():
+            tmp.unlink()
+        os.symlink(f"releases/{ver}", tmp)
+        os.replace(tmp, CURRENT)
+        # 只保留最近 8 个版本
+        old = sorted(p for p in RELEASES.iterdir() if p.is_dir() and p.name != ver)
+        for p in old[:-7]:
+            shutil.rmtree(p, ignore_errors=True)
+        return ver
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "qichi-admin"
+
+    def _send(self, code: int, body: bytes, ctype: str = "application/json; charset=utf-8") -> None:
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _json(self, data) -> None:
+        self._send(200, json.dumps(data, ensure_ascii=False).encode("utf-8"))
+
+    def _err(self, code: int, text: str) -> None:
+        self._send(code, text.encode("utf-8"), "text/plain; charset=utf-8")
+
+    def log_message(self, fmt, *args):  # 只记到 stderr，别刷屏
+        pass
+
+    def do_GET(self):  # noqa: N802
+        u = urlparse(self.path)
+        if u.path in ("/admin", "/admin/"):
+            self._send(200, PAGE.replace("%CSRF%", CSRF).encode("utf-8"), "text/html; charset=utf-8")
+            return
+        if u.path == "/admin/api/next-slug":
+            self._json({"slug": next_slug()})
+            return
+        if u.path == "/admin/api/list":
+            items = []
+            for p in sorted(POSTS.glob("*.md"), reverse=True):
+                d = read_post(p)
+                items.append({k: d[k] for k in ("file", "title", "slug", "date")})
+            self._json(items)
+            return
+        if u.path == "/admin/api/get":
+            name = parse_qs(u.query).get("file", [""])[0]
+            target = POSTS / name
+            if not name.endswith(".md") or target.parent != POSTS or not target.exists():
+                self._err(404, "没有这篇文章")
+                return
+            self._json(read_post(target))
+            return
+        self._err(404, "not found")
+
+    def do_POST(self):  # noqa: N802
+        if self.headers.get("X-Admin-Token") != CSRF:
+            self._err(403, "forbidden")
+            return
+        u = urlparse(self.path)
+        if u.path == "/admin/api/media":
+            try:
+                self._json(self.media_raw())
+            except Exception as e:
+                self._err(500, str(e))
+            return
+
+        length = int(self.headers.get("Content-Length") or 0)
+        try:
+            data = json.loads(self.rfile.read(length) or b"{}")
+        except Exception:
+            self._err(400, "bad json")
+            return
+
+        try:
+            if u.path == "/admin/api/save":
+                self._json(self.save(data))
+            elif u.path == "/admin/api/delete":
+                self._json(self.delete(data))
+            elif u.path == "/admin/api/upload":
+                self._json(self.upload(data))
+            elif u.path == "/admin/api/image":
+                self._json(self.image(data))
+            else:
+                self._err(404, "not found")
+        except Exception as e:  # 任何失败都原样回给前端
+            self._err(500, str(e))
+
+    # ---- 业务 ----
+
+    def save(self, d: dict) -> dict:
+        title = (d.get("title") or "").strip()
+        slug = (d.get("slug") or "").strip().lower()
+        date = (d.get("date") or "").strip() or datetime.now().strftime("%Y-%m-%d")
+        summary = (d.get("summary") or "").strip()
+        body = (d.get("body") or "").replace("\r\n", "\n")
+
+        if not title:
+            raise RuntimeError("标题不能为空")
+        if not slug:
+            slug = next_slug()
+        if not re.fullmatch(r"[a-z0-9-]{1,60}", slug or ""):
+            raise RuntimeError("URL 片段只能用英文小写、数字和连字符，最多 60 个字符")
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):
+            raise RuntimeError("日期格式应为 2026-12-03")
+
+        name = f"{date}-{slug}.md"
+        target = POSTS / name
+        old = d.get("file")
+        if old and old != name:
+            oldp = POSTS / old
+            if oldp.parent == POSTS and oldp.exists():
+                oldp.unlink()
+        if target.exists() and d.get("file") != name:
+            raise RuntimeError(f"{name} 已存在，换个 URL 片段")
+
+        target.write_text(
+            f"---\ntitle: {title}\nslug: {slug}\ndate: {date}\nsummary: {summary}\n---\n\n{body.rstrip()}\n",
+            encoding="utf-8",
+        )
+        rebuild()
+        return {"file": name, "url": f"https://qichi.online/posts/{slug}/"}
+
+    def media_raw(self) -> dict:
+        """音频/视频走这里：请求体就是文件本身，避免 base64 撑大 33%。"""
+        types = {
+            "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp",
+            "audio/mpeg": "mp3", "audio/mp4": "m4a", "audio/aac": "aac", "audio/ogg": "ogg",
+            "audio/wav": "wav", "audio/x-wav": "wav", "audio/flac": "flac",
+            "video/mp4": "mp4", "video/webm": "webm", "video/quicktime": "mov", "video/ogg": "ogv",
+        }
+        ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        ext = types.get(ctype)
+        if not ext:
+            raise RuntimeError("不支持的类型：" + (ctype or "未知"))
+        length = int(self.headers.get("Content-Length") or 0)
+        limit = (8 if ctype.startswith("image/") else 150) * 1024 * 1024
+        if length <= 0:
+            raise RuntimeError("空文件")
+        if length > limit:
+            raise RuntimeError(f"超过 {limit // 1024 // 1024}MB 上限")
+
+        name = unquote(self.headers.get("X-File-Name") or "media")
+        stem = re.sub(r"[^a-z0-9]+", "-", Path(name).stem.lower()).strip("-")[:30] or "media"
+        fname = f"{datetime.now():%Y%m%d-%H%M%S}-{stem}.{ext}"
+        media = SRC / "static" / "media"
+        media.mkdir(parents=True, exist_ok=True)
+        left = length
+        with open(media / fname, "wb") as fh:
+            while left > 0:
+                chunk = self.rfile.read(min(65536, left))
+                if not chunk:
+                    break
+                fh.write(chunk)
+                left -= len(chunk)
+
+        out = media / fname
+        info = {"kind": ctype.split("/")[0], "before": out.stat().st_size}
+        if FFMPEG and info["kind"] in ("audio", "video"):
+            out, info2 = transcode(out, info["kind"])
+            info.update(info2)
+        info.update({"url": f"/assets/media/{out.name}", "name": out.name})
+        rebuild()
+        return info
+
+    def image(self, d: dict) -> dict:
+        name = (d.get("name") or "image.png").strip()
+        data = d.get("data") or ""
+        m = re.match(r"^data:image/(png|jpeg|gif|webp);base64,(.+)$", data, re.S)
+        if not m:
+            raise RuntimeError("只支持 png / jpg / gif / webp 图片")
+        ext = {"jpeg": "jpg"}.get(m.group(1), m.group(1))
+        raw = base64.b64decode(m.group(2), validate=False)
+        if len(raw) > 8 * 1024 * 1024:
+            raise RuntimeError("图片超过 8MB")
+        stem = re.sub(r"[^a-z0-9]+", "-", Path(name).stem.lower()).strip("-")[:30] or "img"
+        fname = f"{datetime.now():%Y%m%d-%H%M%S}-{stem}.{ext}"
+        media = SRC / "static" / "media"
+        media.mkdir(parents=True, exist_ok=True)
+        out = media / fname
+        out.write_bytes(raw)
+        info = {"before": len(raw)}
+        if d.get("compress", True):
+            out, info2 = optimize_image(out)
+            info.update(info2)
+        info.update({"url": f"/assets/media/{out.name}", "name": out.name})
+        rebuild()
+        return info
+
+    def upload(self, d: dict) -> dict:
+        name = (d.get("name") or "upload.md").strip()
+        text = (d.get("text") or "").replace(CR + NL, NL)
+        if len(text.encode("utf-8")) > 2 * 1024 * 1024:
+            raise RuntimeError("文件超过 2MB")
+        if not text.strip():
+            raise RuntimeError("文件是空的")
+
+        meta, body = parse_md(text)
+        stem = Path(name).stem
+        title = (meta.get("title") or stem).strip()
+        date = (meta.get("date") or "").strip()
+        slug = (meta.get("slug") or "").strip().lower()
+
+        if not slug:
+            slug = re.sub(r"[^a-z0-9]+", "-", stem.lower()).strip("-")[:60]
+        if not re.fullmatch(r"[a-z0-9-]{1,60}", slug or ""):
+            slug = next_slug()
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date or ""):
+            date = datetime.now().strftime("%Y-%m-%d")
+
+        # 已有同 slug 的文章：覆盖它，保留原日期
+        target = None
+        for p in POSTS.glob(f"*-{slug}.md"):
+            target = p
+            if not meta.get("date"):
+                date = p.name[:10] if re.fullmatch(r"\d{4}-\d{2}-\d{2}", p.name[:10]) else date
+            break
+        if target is None:
+            target = POSTS / f"{date}-{slug}.md"
+
+        target.write_text(
+            NL.join([
+                "---",
+                f"title: {title}",
+                f"slug: {slug}",
+                f"date: {date}",
+                f"summary: {(meta.get('summary') or '').strip()}",
+                "---",
+                "",
+                body.strip(),
+                "",
+            ]),
+            encoding="utf-8",
+        )
+        rebuild()
+        return {"file": target.name, "url": f"https://qichi.online/posts/{slug}/"}
+
+    def delete(self, d: dict) -> dict:
+        name = d.get("file") or ""
+        target = POSTS / name
+        if not name.endswith(".md") or target.parent != POSTS or not target.exists():
+            raise RuntimeError("没有这篇文章")
+        refs = media_refs(target.read_text(encoding="utf-8"))
+        target.unlink()
+        rebuild()
+        removed = drop_media(refs)
+        return {"ok": True, "media_removed": removed}
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] == "publish":
+        print(rebuild())
+        raise SystemExit(0)
+    (SRC / "content" / "posts").mkdir(parents=True, exist_ok=True)
+    srv = ThreadingHTTPServer((HOST, PORT), Handler)
+    print(f"admin on http://{HOST}:{PORT}/admin/", flush=True)
+    srv.serve_forever()

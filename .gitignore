@@ -1,0 +1,20 @@
+# 构建产物（由 build.py 生成，不入库）
+out/
+# 从服务器拉回来的线上快照
+_server_v4/
+# Python 缓存
+__pycache__/
+*.pyc
+# 系统杂物
+.DS_Store
+Thumbs.db
+
+# 本地删除文章的暂存（post.py rm）
+_trash/
+
+# 文章内容与媒体：实际数据只存在服务器，不进 git
+content/posts/*.md
+static/media/
+
+# 本地调试页（不进库）
+_dev/

@@ -1,0 +1,17 @@
+<main class="wrap">
+  <aside class="toc" id="toc" aria-label="文章目录">
+    <button class="toc-toggle" id="toc-toggle" type="button" aria-expanded="true" aria-controls="toc-list"><span>目录</span><svg viewBox="0 0 10 10" width="9" height="9" aria-hidden="true"><path d="M2 3.6 5 6.6 8 3.6" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+    <nav id="toc-list"></nav>
+  </aside>
+  <article class="post-wrap">
+    <a class="back" href="/posts/">← 全部文章</a>
+    <header class="article-head">
+      <p class="entry-meta"><time datetime="{{raw_date}}">{{date}}</time></p>
+      <h1>{{title}}</h1>
+      <p class="summary">{{summary}}</p>
+    </header>
+    <div class="prose">
+{{content}}
+    </div>
+  </article>
+</main>
