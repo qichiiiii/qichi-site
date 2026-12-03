@@ -184,7 +184,7 @@ async function uploadImage(file) {
 
 function mediaSnippet(url, file) {
   var kind = (file.type || "").split("/")[0];
-  if (kind === "audio") return `<audio controls preload="none" src="${url}"></audio>`;
+  if (kind === "audio") return `<audio controls preload="metadata" src="${url}"></audio>`;
   if (kind === "video") return `<video controls playsinline preload="metadata" src="${url}"></video>`;
   return `![${file.name.replace(/\.[^.]+$/, "")}](${url})`;
 }
