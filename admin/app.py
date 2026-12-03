@@ -86,8 +86,8 @@ button.danger:hover{border-color:#c00;color:#c00}
 </style></head><body>
 <header><b>文章后台</b>
   <span>
-    <input type="file" id="up" accept=".md,.markdown,text/markdown" multiple hidden onchange="upload(event)">
-    <button onclick="document.getElementById('up').click()">↑ 上传 .md</button>
+    <input type="file" id="up" accept=".md,.markdown,text/markdown" hidden onchange="importFile(event)">
+    <button onclick="document.getElementById('up').click()">⇪ 导入 .md</button>
     <button onclick="neu()">＋ 新建</button>
   </span>
 </header>
@@ -102,7 +102,7 @@ button.danger:hover{border-color:#c00;color:#c00}
       <div><label>URL 片段（英文/数字/连字符）</label><input id="slug" placeholder="power-topology"></div>
       <div><label>摘要（列表页显示）</label><input id="summary" placeholder="一句话"></div>
     </div>
-    <label>正文（Markdown）<span class="hint">图片可直接粘贴或拖进编辑框</span></label>
+    <label>正文（Markdown）<span class="hint">.md / 图片 / 音视频都可以直接拖进页面</span></label>
     <div class="pad">
       <input type="file" id="img" accept="image/png,image/jpeg,image/gif,image/webp,audio/*,video/mp4,video/webm,video/quicktime" hidden onchange="pickMedia(event)" multiple>
       <button type="button" onclick="document.getElementById('img').click()">＋ 图片 / 音频 / 视频</button>
@@ -279,23 +279,60 @@ async function del() {
   } catch (e) { msg("失败：" + e.message, "err"); }
 }
 
-async function upload(ev) {
-  const files = [...ev.target.files];
-  if (!files.length) return;
-  let ok = 0; const bad = [];
-  msg("上传中…");
-  for (const f of files) {
-    try {
-      const text = await f.text();
-      await api("/admin/api/upload", {method: "POST", body: JSON.stringify({name: f.name, text: text})});
-      ok++;
-    } catch (e) { bad.push(f.name + "：" + e.message); }
+function parseMd(text) {
+  const NL = String.fromCharCode(10), CR = String.fromCharCode(13);
+  const meta = {};
+  const t = text.split(CR).join("");          // 统一成 LF，避免 CRLF 干扰
+  let body = t;
+  if (t.slice(0, 3) === "---") {
+    const end = t.indexOf(NL + "---", 3);
+    if (end > 0) {
+      t.slice(3, end).split(NL).forEach(function (line) {
+        const i = line.indexOf(":");
+        if (i > 0) meta[line.slice(0, i).trim()] = line.slice(i + 1).trim();
+      });
+      body = t.slice(end + 4).replace(/^\s+/, "");
+    }
   }
-  ev.target.value = "";
-  await load();
-  msg(bad.length ? `成功 ${ok} 个，失败 ${bad.length} 个 —— ${bad.join("；")}` : `已上传 ${ok} 个文件`, bad.length ? "err" : "ok");
-  if (!bad.length && posts[0]) open(posts[0].file);
+  return {meta: meta, body: body};
 }
+
+async function importMd(file) {
+  const text = await file.text();
+  const {meta, body} = parseMd(text);
+  const d = await api("/admin/api/next-slug").catch(function () { return {slug: ""}; });
+  cur = null;                                   // 当作新文章，点保存才发布
+  $("title").value = meta.title || file.name.replace(/\.[^.]+$/, "");
+  $("date").value = meta.date || new Date().toISOString().slice(0, 10);
+  $("summary").value = meta.summary || "";
+  $("body").value = body;
+  $("slug").value = d.slug || "";
+  render();
+  msg("已导入到编辑器：" + file.name + "，检查后点「保存并发布」", "ok");
+}
+
+async function importFile(ev) {
+  const files = [...ev.target.files];
+  ev.target.value = "";
+  if (!files.length) return;
+  if (files.length > 1) msg("一次只能导入一个 md，已取第一个", "");
+  await importMd(files[0]);
+}
+
+document.addEventListener("dragover", function (ev) { ev.preventDefault(); });
+document.addEventListener("drop", async function (ev) {
+  if (!ev.dataTransfer || !ev.dataTransfer.files.length) return;
+  ev.preventDefault();
+  for (const f of [...ev.dataTransfer.files]) {
+    const isMd = /\.(md|markdown)$/i.test(f.name) || f.type === "text/markdown";
+    if (isMd) { $("upstate").textContent = "导入中…"; await importMd(f); $("upstate").textContent = "已导入 ✓"; }
+    else if (/^(image|audio|video)\//.test(f.type || "")) {
+      $("upstate").textContent = "上传中…";
+      try { await uploadFile(f); $("upstate").textContent = "已插入 ✓"; }
+      catch (e) { $("upstate").textContent = "失败：" + e.message; }
+    }
+  }
+});
 
 load().then(() => { if (posts[0]) open(posts[0].file); });
 </script>
@@ -529,8 +566,6 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(self.save(data))
             elif u.path == "/admin/api/delete":
                 self._json(self.delete(data))
-            elif u.path == "/admin/api/upload":
-                self._json(self.upload(data))
             elif u.path == "/admin/api/image":
                 self._json(self.image(data))
             else:
@@ -638,54 +673,6 @@ class Handler(BaseHTTPRequestHandler):
         info.update({"url": f"/assets/media/{out.name}", "name": out.name})
         rebuild()
         return info
-
-    def upload(self, d: dict) -> dict:
-        name = (d.get("name") or "upload.md").strip()
-        text = (d.get("text") or "").replace(CR + NL, NL)
-        if len(text.encode("utf-8")) > 2 * 1024 * 1024:
-            raise RuntimeError("文件超过 2MB")
-        if not text.strip():
-            raise RuntimeError("文件是空的")
-
-        meta, body = parse_md(text)
-        stem = Path(name).stem
-        title = (meta.get("title") or stem).strip()
-        date = (meta.get("date") or "").strip()
-        slug = (meta.get("slug") or "").strip().lower()
-
-        if not slug:
-            slug = re.sub(r"[^a-z0-9]+", "-", stem.lower()).strip("-")[:60]
-        if not re.fullmatch(r"[a-z0-9-]{1,60}", slug or ""):
-            slug = next_slug()
-        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date or ""):
-            date = datetime.now().strftime("%Y-%m-%d")
-
-        # 已有同 slug 的文章：覆盖它，保留原日期
-        target = None
-        for p in POSTS.glob(f"*-{slug}.md"):
-            target = p
-            if not meta.get("date"):
-                date = p.name[:10] if re.fullmatch(r"\d{4}-\d{2}-\d{2}", p.name[:10]) else date
-            break
-        if target is None:
-            target = POSTS / f"{date}-{slug}.md"
-
-        target.write_text(
-            NL.join([
-                "---",
-                f"title: {title}",
-                f"slug: {slug}",
-                f"date: {date}",
-                f"summary: {(meta.get('summary') or '').strip()}",
-                "---",
-                "",
-                body.strip(),
-                "",
-            ]),
-            encoding="utf-8",
-        )
-        rebuild()
-        return {"file": target.name, "url": f"https://qichi.online/posts/{slug}/"}
 
     def delete(self, d: dict) -> dict:
         name = d.get("file") or ""
