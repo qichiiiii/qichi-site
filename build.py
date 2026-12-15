@@ -55,10 +55,31 @@ def read_front_matter(text: str) -> tuple[dict, str]:
     return meta, body
 
 
+def _blank_before_list(text: str) -> str:
+    """列表紧跟正文（中间没空行）时 Python-Markdown 会把整串当成一段文字；这里补一个空行。
+    只处理顶格的 “- / * / +” 和 “1.” 行；缩进子列表、代码块内、表格/引用/公式后面的不动。"""
+    out = []
+    fence = False
+    for line in text.split(chr(10)):
+        if line.lstrip().startswith(("```", "~~~")):
+            fence = not fence
+        if not fence and out:
+            prev = out[-1]
+            is_item = re.match(r"^(?:[-*+]\s+\S|1\.\s+\S)", line)
+            prev_ok = (prev.strip()
+                       and not re.match(r"^\s", prev)
+                       and not re.match(r"^(?:[-*+]\s|\d+\.\s|#|\||>|```|~~~|\$\$)", prev)
+                       and not prev.rstrip().endswith("\\"))
+            if is_item and prev_ok:
+                out.append("")
+        out.append(line)
+    return chr(10).join(out)
+
+
 def md_to_html(text: str) -> str:
     # tab_length=2：原文用 3 空格缩进子列表，默认 4 空格会把嵌套列表压成同一段
     return markdown.markdown(
-        text,
+        _blank_before_list(text),
         extensions=["extra", "tables", "fenced_code", "sane_lists"],
         output_format="html5",
         tab_length=2,
