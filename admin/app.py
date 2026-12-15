@@ -167,7 +167,7 @@ function insertAtCursor(text) {
   t.focus();
 }
 
-async function uploadImage(file) {
+async function rawUploadImage(file) {
   if (!/^image\/(png|jpeg|gif|webp)$/.test(file.type)) throw new Error("只支持 png / jpg / gif / webp");
   if (file.size > 8 * 1024 * 1024) throw new Error("图片超过 8MB");
   const data = await new Promise((res, rej) => {
@@ -177,9 +177,96 @@ async function uploadImage(file) {
     fr.readAsDataURL(file);
   });
   const compress = document.getElementById("imgCompress") ? document.getElementById("imgCompress").checked : true;
-  const r = await api("/admin/api/image", {method: "POST", body: JSON.stringify({name: file.name, data: data, compress: compress})});
+  return await api("/admin/api/image", {method: "POST", body: JSON.stringify({name: file.name, data: data, compress: compress})});
+}
+
+async function uploadImage(file) {
+  const r = await rawUploadImage(file);
   insertAtCursor(`![${file.name.replace(/\.[^.]+$/, "")}](${r.url})`);
   return r.url;
+}
+
+// ---- 导入 md 时，把里面引用的本地图片一并替换成线上地址 ----
+var pendingImgs = [];          // 正文里还没替换的本地图片相对路径
+
+function scanPending() {
+  pendingImgs = [];
+  var text = $("body").value;
+  var re = /!\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g, m;
+  while ((m = re.exec(text))) {
+    var p = m[1];
+    if (/^(?:https?:|data:|\/|#)/i.test(p)) continue;
+    if (pendingImgs.indexOf(p) < 0) pendingImgs.push(p);
+  }
+  return pendingImgs.length;
+}
+
+function afterImport(name) {
+  var n = scanPending();
+  if (!n) { msg("已导入到编辑器：" + name + "，检查后点「保存并发布」", "ok"); return; }
+  msg("已导入到编辑器：" + name + "；还有 " + n + " 张本地图片没替换——"
+      + "把图片或整个 images 文件夹拖进页面（或点「＋ 图片 / 音频 / 视频」选中它们），会自动上传并替换对应链接", "err");
+}
+
+// 上传图片并把正文里对应的相对路径换掉；对不上返回 false
+async function tryResolveImage(file) {
+  if (!pendingImgs.length) return false;
+  var rel = file.relPath || file.webkitRelativePath || "", fname = file.name, ref = null;
+  for (var i = 0; i < pendingImgs.length; i++) {
+    var r = pendingImgs[i];
+    if (rel && (rel === r || rel.slice(-(r.length + 1)) === "/" + r || r.slice(-(rel.length + 1)) === "/" + rel)) { ref = r; break; }
+    if (r === fname || r.slice(-(fname.length + 1)) === "/" + fname || fname.slice(-(r.length + 1)) === "/" + r) { ref = r; break; }
+  }
+  if (!ref) return false;
+  var j = await rawUploadImage(file);
+  var ta = $("body");
+  ta.value = ta.value.split(ref).join(j.url);
+  pendingImgs = pendingImgs.filter(function (x) { return x !== ref; });
+  return j;
+}
+
+// 递归读拖进来的文件夹（Chrome / Edge / Firefox 支持 webkitGetAsEntry）
+function walkEntry(entry, prefix) {
+  prefix = prefix || "";
+  if (entry.isFile) {
+    return new Promise(function (res) {
+      entry.file(function (f) { f.relPath = prefix + f.name; res([f]); }, function () { res([]); });
+    });
+  }
+  if (entry.isDirectory) {
+    var reader = entry.createReader(), jobs = [];
+    return new Promise(function (res) {
+      (function more() {
+        reader.readEntries(function (ents) {
+          if (!ents.length) {
+            Promise.all(jobs).then(function (arrs) { res([].concat.apply([], arrs)); });
+            return;
+          }
+          ents.forEach(function (e) { jobs.push(walkEntry(e, prefix + entry.name + "/")); });
+          more();
+        }, function () { res([]); });
+      })();
+    });
+  }
+  return Promise.resolve([]);
+}
+
+async function droppedFiles(ev) {
+  var dt = ev.dataTransfer;
+  if (!dt) return [];
+  var items = dt.items, entries = [];
+  if (items && items.length && items[0].webkitGetAsEntry) {
+    for (var i = 0; i < items.length; i++) {
+      var e = items[i].webkitGetAsEntry && items[i].webkitGetAsEntry();
+      if (e) entries.push(e);
+    }
+  }
+  if (entries.length) {
+    var arrs = await Promise.all(entries.map(function (e) { return walkEntry(e, ""); }));
+    var list = [].concat.apply([], arrs);
+    if (list.length) return list;
+  }
+  return [...(dt.files || [])];
 }
 
 function mediaSnippet(url, file) {
@@ -221,6 +308,10 @@ async function pickMedia(ev) {
     var wait = kind === "image" ? "" : "（服务器转码压缩中，大文件可能要几分钟）";
     $("upstate").textContent = "上传中 " + humanSize(f.size) + " " + wait;
     try {
+      if (kind === "image" && pendingImgs.length) {
+        var rj = await tryResolveImage(f);
+        if (rj) { $("upstate").textContent = "图片已替换 ✓  " + humanSize(rj.before || f.size) + (rj.after ? " → " + humanSize(rj.after) : ""); continue; }
+      }
       var j = await uploadFile(f);
       var t = "已插入 ✓";
       if (j && j.before) {
@@ -244,18 +335,10 @@ $("body").addEventListener("paste", async function (ev) {
   catch (e) { $("upstate").textContent = "失败：" + e.message; }
 });
 
-// 拖拽图片
-$("body").addEventListener("drop", async function (ev) {
-  const f = ev.dataTransfer?.files?.[0];
-  if (!f || !/^(image|audio|video)\//.test(f.type || "")) return;
-  ev.preventDefault();
-  $("upstate").textContent = "上传中…";
-  try { await uploadFile(f); $("upstate").textContent = "已插入 ✓"; }
-  catch (e) { $("upstate").textContent = "失败：" + e.message; }
-});
 $("body").addEventListener("dragover", function (ev) { ev.preventDefault(); });
 
 async function save() {
+  if (pendingImgs.length && !confirm("还有 " + pendingImgs.length + " 张本地图片没替换（页面上会显示不出来），仍要保存发布吗？")) return;
   msg("保存中…");
   try {
     const d = await api("/admin/api/save", {method: "POST", body: JSON.stringify({
@@ -308,7 +391,7 @@ async function importMd(file) {
   $("body").value = body;
   $("slug").value = d.slug || "";
   render();
-  msg("已导入到编辑器：" + file.name + "，检查后点「保存并发布」", "ok");
+  afterImport(file.name);
 }
 
 async function importFile(ev) {
@@ -321,17 +404,27 @@ async function importFile(ev) {
 
 document.addEventListener("dragover", function (ev) { ev.preventDefault(); });
 document.addEventListener("drop", async function (ev) {
-  if (!ev.dataTransfer || !ev.dataTransfer.files.length) return;
   ev.preventDefault();
-  for (const f of [...ev.dataTransfer.files]) {
-    const isMd = /\.(md|markdown)$/i.test(f.name) || f.type === "text/markdown";
-    if (isMd) { $("upstate").textContent = "导入中…"; await importMd(f); $("upstate").textContent = "已导入 ✓"; }
-    else if (/^(image|audio|video)\//.test(f.type || "")) {
+  var files = await droppedFiles(ev);
+  if (!files.length) return;
+  var isMdName = function (f) { return /\.(md|markdown)$/i.test(f.name); };
+  files.sort(function (a, b) { return (isMdName(b) ? 1 : 0) - (isMdName(a) ? 1 : 0); });  // md 先处理
+  for (var i = 0; i < files.length; i++) {
+    var f = files[i];
+    if (isMdName(f) || f.type === "text/markdown") { $("upstate").textContent = "导入中…"; await importMd(f); continue; }
+    if (/^image\//.test(f.type || "") && pendingImgs.length) {
+      try {
+        var rj = await tryResolveImage(f);
+        if (rj) { $("upstate").textContent = "图片已替换 ✓（还剩 " + pendingImgs.length + " 张本地图片）"; continue; }
+      } catch (e) { $("upstate").textContent = "失败：" + e.message; continue; }
+    }
+    if (/^(image|audio|video)\//.test(f.type || "")) {
       $("upstate").textContent = "上传中…";
       try { await uploadFile(f); $("upstate").textContent = "已插入 ✓"; }
       catch (e) { $("upstate").textContent = "失败：" + e.message; }
     }
   }
+  if (pendingImgs.length) $("upstate").textContent = "还剩 " + pendingImgs.length + " 张本地图片未替换";
 });
 
 load().then(() => { if (posts[0]) open(posts[0].file); });
