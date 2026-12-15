@@ -205,7 +205,7 @@ function afterImport(name) {
   var n = scanPending();
   if (!n) { msg("已导入到编辑器：" + name + "，检查后点「保存并发布」", "ok"); return; }
   msg("已导入到编辑器：" + name + "；还有 " + n + " 张本地图片没替换——"
-      + "把图片或整个 images 文件夹拖进页面（或点「＋ 图片 / 音频 / 视频」选中它们），会自动上传并替换对应链接", "err");
+      + "把图片或整个 images 文件夹拖进页面（或点「＋ 图片 / 音频 / 视频」选中它们）：对得上的自动上传替换，其它文章的不匹配图片会自动跳过", "err");
 }
 
 // 上传图片并把正文里对应的相对路径换掉；对不上返回 false
@@ -302,6 +302,7 @@ function humanSize(n) {
 async function pickMedia(ev) {
   var files = [...ev.target.files];
   ev.target.value = "";
+  var skipped = [];
   for (var i = 0; i < files.length; i++) {
     var f = files[i];
     var kind = (f.type || "").split("/")[0];
@@ -309,8 +310,11 @@ async function pickMedia(ev) {
     $("upstate").textContent = "上传中 " + humanSize(f.size) + " " + wait;
     try {
       if (kind === "image" && pendingImgs.length) {
+        // 正文还有待替换的本地图：这张是给别的文章的就跳过，不往正文里插
         var rj = await tryResolveImage(f);
         if (rj) { $("upstate").textContent = "图片已替换 ✓  " + humanSize(rj.before || f.size) + (rj.after ? " → " + humanSize(rj.after) : ""); continue; }
+        skipped.push(f.name);
+        continue;
       }
       var j = await uploadFile(f);
       var t = "已插入 ✓";
@@ -321,6 +325,9 @@ async function pickMedia(ev) {
       if (j && j.warn) t += "  （" + j.warn + "）";
       $("upstate").textContent = t;
     } catch (e) { $("upstate").textContent = "失败：" + e.message; break; }
+  }
+  if (skipped.length) {
+    msg("已跳过 " + skipped.length + " 张不是这篇引用的图片（" + skipped.join("、") + "）；还差 " + pendingImgs.length + " 张", "err");
   }
   setTimeout(function () { $("upstate").textContent = ""; }, 6000);
 }
@@ -409,6 +416,7 @@ document.addEventListener("drop", async function (ev) {
   if (!files.length) return;
   var isMdName = function (f) { return /\.(md|markdown)$/i.test(f.name); };
   files.sort(function (a, b) { return (isMdName(b) ? 1 : 0) - (isMdName(a) ? 1 : 0); });  // md 先处理
+  var skipped = [];
   for (var i = 0; i < files.length; i++) {
     var f = files[i];
     if (isMdName(f) || f.type === "text/markdown") { $("upstate").textContent = "导入中…"; await importMd(f); continue; }
@@ -416,6 +424,8 @@ document.addEventListener("drop", async function (ev) {
       try {
         var rj = await tryResolveImage(f);
         if (rj) { $("upstate").textContent = "图片已替换 ✓（还剩 " + pendingImgs.length + " 张本地图片）"; continue; }
+        skipped.push(f.name);                    // 不是这篇引用的，直接跳过
+        continue;
       } catch (e) { $("upstate").textContent = "失败：" + e.message; continue; }
     }
     if (/^(image|audio|video)\//.test(f.type || "")) {
@@ -424,7 +434,8 @@ document.addEventListener("drop", async function (ev) {
       catch (e) { $("upstate").textContent = "失败：" + e.message; }
     }
   }
-  if (pendingImgs.length) $("upstate").textContent = "还剩 " + pendingImgs.length + " 张本地图片未替换";
+  if (skipped.length) msg("已跳过 " + skipped.length + " 张不是这篇引用的图片（" + skipped.join("、") + "）；还差 " + pendingImgs.length + " 张", "err");
+  else if (pendingImgs.length) $("upstate").textContent = "还剩 " + pendingImgs.length + " 张本地图片未替换";
 });
 
 load().then(() => { if (posts[0]) open(posts[0].file); });
