@@ -75,8 +75,8 @@ aside .d{font:10px/1 ui-monospace,monospace;color:var(--muted);letter-spacing:.1
 .item.dragging{opacity:.4}
 .item.drop-before{box-shadow:0 -2px 0 var(--accent)}
 .item.drop-after{box-shadow:0 2px 0 var(--accent)}
-.ord{display:flex;flex-direction:column;gap:1px;flex:none}
-.ord button{border:0;background:none;padding:1px 4px;font-size:10px;line-height:1.15;color:#b3aac2;border-radius:3px}
+.ord{display:flex;flex-direction:row;gap:2px;flex:none}
+.ord button{border:0;background:none;padding:3px 5px;font-size:12px;line-height:1;color:#8b8398;border-radius:4px}
 .ord button:hover:not(:disabled){color:var(--accent);background:#1e1b2608}
 .ord button:disabled{opacity:.25;cursor:default}
 section{padding:20px 22px;max-width:900px}
