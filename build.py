@@ -258,6 +258,13 @@ def render_site() -> None:
                 item.rmdir()
     OUT.mkdir(parents=True, exist_ok=True)
     assets = OUT / "assets"
+    # 静态资源版本号：内容一变 URL 就变，浏览器不会继续用旧缓存
+    import hashlib
+    _h = hashlib.sha1()
+    for _name in ("style.css", "blocks.js", "toc.js", "lightbox.js"):
+        _h.update((ROOT / "static" / _name).read_bytes())
+    asset_v = _h.hexdigest()[:10]
+
     shutil.copytree(ROOT / "static", assets)
     (assets / "wave.svg").write_text(build_waveform(PALETTE_DAY, "#ffffff", 0.22), encoding="utf-8")
     (assets / "wave-dark.svg").write_text(build_waveform(PALETTE_NIGHT, "#38254b", 0.32), encoding="utf-8")
@@ -272,6 +279,7 @@ def render_site() -> None:
             "body_class": page_class,
             "nav_posts": ' aria-current="page"' if canonical.startswith("/posts") else "",
             "content": body,
+            "asset_v": asset_v,
             "year": "2026",
         })
 
