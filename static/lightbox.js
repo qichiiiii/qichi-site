@@ -7,15 +7,28 @@
   var box, big, cap, opened = false, lastFocus = null;
   var scale = 1, tx = 0, ty = 0;
   var MIN_SCALE = 0.5, MAX_SCALE = 8;
+  var drag = null, dragMoved = false, suppressClick = false;
+
+  function isZoomed() { return Math.abs(scale - 1) > 0.001; }
+
+  function syncCursor() {
+    if (!box) return;
+    box.classList.toggle('zoomed', isZoomed());
+    if (!isZoomed()) box.classList.remove('dragging');
+  }
 
   function applyZoom() {
     if (scale === 1 && tx === 0 && ty === 0) big.style.transform = '';
     else big.style.transform = 'translate(' + tx + 'px,' + ty + 'px) scale(' + scale + ')';
+    syncCursor();
   }
 
   function resetZoom() {
     scale = 1; tx = 0; ty = 0;
+    drag = null; dragMoved = false;
     if (big) big.style.transform = '';
+    if (box) box.classList.remove('dragging');
+    syncCursor();
   }
 
   function onWheel(e) {
@@ -44,13 +57,52 @@
     box.setAttribute('aria-modal', 'true');
     box.setAttribute('aria-label', '图片预览');
     box.innerHTML = '<button class="lb-close" type="button" aria-label="关闭">×</button>'
-      + '<img alt=""><p class="lb-cap"></p>';
+      + '<img alt="" draggable="false"><p class="lb-cap"></p>';
     big = box.querySelector('img');
     cap = box.querySelector('.lb-cap');
     box.addEventListener('click', function (e) {
-      if (e.target === box || e.target === big || e.target.classList.contains('lb-close')) close();
+      if (suppressClick) { suppressClick = false; return; }   // 刚拖完的那一下不算点击
+      if (e.target === box || e.target.classList.contains('lb-close')) { close(); return; }
+      if (e.target === big) {
+        if (isZoomed()) resetZoom();                          // 放大后单击：回到原始合适大小
+        else close();
+      }
     });
     box.addEventListener('wheel', onWheel, { passive: false });
+
+    // 放大后按住左键拖动图片
+    box.addEventListener('pointerdown', function (e) {
+      if (e.target !== big || e.button !== 0 || scale <= 1) return;
+      e.preventDefault();
+      drag = { id: e.pointerId, x: e.clientX, y: e.clientY, tx: tx, ty: ty };
+      dragMoved = false;
+      try { big.setPointerCapture(e.pointerId); } catch (err) {}
+      box.classList.add('dragging');
+    });
+    box.addEventListener('pointermove', function (e) {
+      if (!drag || e.pointerId !== drag.id) return;
+      var dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+      if (!dragMoved && Math.abs(dx) + Math.abs(dy) > 4) dragMoved = true;
+      if (!dragMoved) return;
+      tx = drag.tx + dx;
+      ty = drag.ty + dy;
+      applyZoom();
+    });
+    function endDrag(e) {
+      if (!drag || (e && e.pointerId !== undefined && e.pointerId !== drag.id)) return;
+      var moved = dragMoved;
+      try { big.releasePointerCapture(drag.id); } catch (err) {}
+      drag = null; dragMoved = false;
+      box.classList.remove('dragging');
+      var reset = e && e.type === 'pointerup' && !moved && isZoomed();
+      if (reset) resetZoom();                                  // 放大状态下单击（没拖动）：回到原始大小
+      if (moved || reset) {
+        suppressClick = true;
+        setTimeout(function () { suppressClick = false; }, 0);
+      }
+    }
+    box.addEventListener('pointerup', endDrag);
+    box.addEventListener('pointercancel', endDrag);
   }
 
   function open(src, alt) {

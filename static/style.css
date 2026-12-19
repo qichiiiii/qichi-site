@@ -268,7 +268,10 @@ body.lb-locked{overflow:hidden}
   max-width:100%;max-height:calc(100vh - 116px);width:auto;height:auto;object-fit:contain;
   border-radius:4px;background:#fff;box-shadow:0 24px 80px #000c;cursor:zoom-out;
   transform-origin:50% 50%;will-change:transform;
+  user-select:none;-webkit-user-drag:none;
 }
+.lightbox.zoomed img{cursor:grab}
+.lightbox.zoomed.dragging img{cursor:grabbing}
 .lb-cap{max-width:72ch;margin:0;color:#ded8ea;font-size:12.5px;line-height:1.65;text-align:center}
 .lb-cap:empty{display:none}
 .lb-close{
