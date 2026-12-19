@@ -254,6 +254,28 @@ a:hover{color:var(--gold)}
 .prose tbody tr:hover{background:var(--row-hover)}
 
 .prose img{max-width:100%;height:auto;border-radius:3px}
+.prose img{cursor:zoom-in}
+
+/* 图片灯箱：点击放大 */
+body.lb-locked{overflow:hidden}
+.lightbox{
+  position:fixed;inset:0;z-index:100;display:flex;align-items:center;justify-content:center;
+  flex-direction:column;gap:12px;padding:28px 22px;
+  background:#0b0817ea;opacity:0;transition:opacity .18s;cursor:zoom-out;
+}
+.lightbox.on{opacity:1}
+.lightbox img{
+  max-width:100%;max-height:calc(100vh - 116px);width:auto;height:auto;object-fit:contain;
+  border-radius:4px;background:#fff;box-shadow:0 24px 80px #000c;cursor:zoom-out;
+}
+.lb-cap{max-width:72ch;margin:0;color:#ded8ea;font-size:12.5px;line-height:1.65;text-align:center}
+.lb-cap:empty{display:none}
+.lb-close{
+  position:absolute;top:14px;right:18px;width:36px;height:36px;border:0;border-radius:50%;
+  background:#ffffff14;color:#fff;font-size:22px;line-height:1;cursor:pointer;transition:background .15s;
+}
+.lb-close:hover{background:#ffffff2e}
+
 .prose audio{display:block;width:100%;margin:1.3em 0}
 .prose audio::-webkit-media-controls-panel{background:#f3eefc}
 .prose video{display:block;width:100%;max-height:72vh;margin:1.4em 0;
