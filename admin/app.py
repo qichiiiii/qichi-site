@@ -26,6 +26,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 SRC = Path.home() / "qichi-site-src"
 POSTS = SRC / "content" / "posts"
+ORDER_FILE = SRC / "content" / "order.json"
 BASE = Path.home() / "blog" / "caddy" / "config" / "qichi-site"
 RELEASES = BASE / "releases"
 CURRENT = BASE / "current"
@@ -62,6 +63,22 @@ aside a{display:block;padding:9px 10px;border-radius:6px;color:inherit;text-deco
 aside a:hover{background:#1e1b2608}
 aside a.on{background:#1e1b2606;outline:1px solid var(--line)}
 aside .d{font:10px/1 ui-monospace,monospace;color:var(--muted);letter-spacing:.1em;margin-top:3px}
+.listhead{font-size:11px;color:var(--muted);padding:2px 4px 8px;line-height:1.5}
+.item{display:flex;align-items:center;gap:2px;border-radius:6px}
+.item:hover{background:#1e1b2608}
+.item.on{background:#1e1b2606;outline:1px solid var(--line)}
+.item a{flex:1;min-width:0;padding:8px 4px;background:none;outline:none}
+.item a:hover{background:none}
+.item a.on{background:none;outline:none}
+.grip{cursor:grab;color:#b3aac2;font-size:12px;padding:0 3px;user-select:none;letter-spacing:-2px;flex:none}
+.grip:active{cursor:grabbing}
+.item.dragging{opacity:.4}
+.item.drop-before{box-shadow:0 -2px 0 var(--accent)}
+.item.drop-after{box-shadow:0 2px 0 var(--accent)}
+.ord{display:flex;flex-direction:column;gap:1px;flex:none}
+.ord button{border:0;background:none;padding:1px 4px;font-size:10px;line-height:1.15;color:#b3aac2;border-radius:3px}
+.ord button:hover:not(:disabled){color:var(--accent);background:#1e1b2608}
+.ord button:disabled{opacity:.25;cursor:default}
 section{padding:20px 22px;max-width:900px}
 label{display:block;font-size:11px;letter-spacing:.1em;color:var(--muted);margin:0 0 5px}
 input,textarea{width:100%;border:1px solid var(--line);border-radius:6px;padding:9px 11px;font:inherit;color:inherit;background:#fff}
@@ -131,11 +148,91 @@ async function api(p, opt) {
   return r.headers.get("content-type")?.includes("json") ? r.json() : r.text();
 }
 
+const esc = s => String(s == null ? "" : s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+let dragFile = null, ordering = false;
+
 function render() {
-  $("list").innerHTML = posts.map(p =>
-    `<a href="#" data-f="${p.file}" class="${cur === p.file ? "on" : ""}">${p.title}<div class="d">${p.date} · ${p.slug}</div></a>`
-  ).join("") || '<div class="d">还没有文章</div>';
+  if (!posts.length) { $("list").innerHTML = '<div class="d">还没有文章</div>'; return; }
+  $("list").innerHTML = '<div class="listhead">文章顺序（拖 ≡ 或点 ↑↓ 调整，改动立即生效）</div>' + posts.map((p, i) =>
+    `<div class="item ${cur === p.file ? "on" : ""}" data-f="${esc(p.file)}">
+      <span class="grip" draggable="true" title="拖动调整顺序">≡</span>
+      <a href="#" data-f="${esc(p.file)}">${esc(p.title)}<div class="d">${esc(p.date)} · ${esc(p.slug)}</div></a>
+      <span class="ord">
+        <button type="button" data-shift="-1" data-i="${i}" title="上移" ${i === 0 ? "disabled" : ""}>↑</button>
+        <button type="button" data-shift="1" data-i="${i}" title="下移" ${i === posts.length - 1 ? "disabled" : ""}>↓</button>
+      </span>
+    </div>`
+  ).join("");
   [...$("list").querySelectorAll("a")].forEach(a => a.onclick = e => { e.preventDefault(); open(a.dataset.f); });
+  [...$("list").querySelectorAll(".ord button")].forEach(b => b.onclick = e => {
+    e.preventDefault(); e.stopPropagation();
+    shiftPost(Number(b.dataset.i), Number(b.dataset.shift));
+  });
+  [...$("list").querySelectorAll(".item")].forEach(el => {
+    el.querySelector(".grip").addEventListener("dragstart", ev => {
+      dragFile = el.dataset.f;
+      ev.dataTransfer.effectAllowed = "move";
+      try { ev.dataTransfer.setData("text/plain", dragFile); ev.dataTransfer.setDragImage(el, 16, 16); } catch (err) {}
+      el.classList.add("dragging");
+    });
+    el.addEventListener("dragend", () => {
+      dragFile = null;
+      el.classList.remove("dragging");
+      [...$("list").querySelectorAll(".item")].forEach(x => x.classList.remove("drop-before", "drop-after"));
+    });
+    el.addEventListener("dragover", ev => {
+      if (!dragFile) return;
+      ev.preventDefault(); ev.stopPropagation();
+      ev.dataTransfer.dropEffect = "move";
+      var r = el.getBoundingClientRect();
+      var after = ev.clientY > r.top + r.height / 2;
+      el.classList.toggle("drop-before", !after);
+      el.classList.toggle("drop-after", after);
+    });
+    el.addEventListener("drop", ev => {
+      if (!dragFile) return;
+      ev.preventDefault(); ev.stopPropagation();
+      var r = el.getBoundingClientRect();
+      var after = ev.clientY > r.top + r.height / 2;
+      var src = dragFile, dst = el.dataset.f;
+      dragFile = null;
+      movePost(src, dst, after);
+    });
+  });
+}
+
+function movePost(file, target, after) {
+  if (file === target) return;
+  var arr = posts.map(p => p.file);
+  var i = arr.indexOf(file);
+  if (i < 0) return;
+  arr.splice(i, 1);
+  var j = arr.indexOf(target);
+  if (j < 0) return;
+  arr.splice(after ? j + 1 : j, 0, file);
+  saveOrder(arr);
+}
+
+function shiftPost(i, delta) {
+  var j = i + delta;
+  if (i < 0 || j < 0 || i >= posts.length || j >= posts.length) return;
+  var arr = posts.map(p => p.file);
+  var tmp = arr[i]; arr[i] = arr[j]; arr[j] = tmp;
+  saveOrder(arr);
+}
+
+async function saveOrder(order) {
+  if (ordering) return;
+  ordering = true;
+  msg("保存文章顺序中…");
+  try {
+    await api("/admin/api/order", {method: "POST", body: JSON.stringify({order: order})});
+    await load();
+    msg("文章顺序已更新并发布", "ok");
+  } catch (e) {
+    await load();
+    msg("顺序保存失败：" + e.message, "err");
+  } finally { ordering = false; }
 }
 
 async function load() { posts = await api("/admin/api/list"); render(); }
@@ -578,6 +675,30 @@ def read_post(path: Path) -> dict:
     }
 
 
+def read_order() -> list[str]:
+    try:
+        data = json.loads(ORDER_FILE.read_text(encoding="utf-8"))
+        return [str(x) for x in data] if isinstance(data, list) else []
+    except Exception:
+        return []
+
+
+def write_order(names: list[str]) -> None:
+    ORDER_FILE.parent.mkdir(parents=True, exist_ok=True)
+    ORDER_FILE.write_text(json.dumps(names, ensure_ascii=False, indent=1) + NL, encoding="utf-8")
+
+
+def ordered_posts() -> list[tuple[Path, dict]]:
+    """与 build.py 相同：默认日期倒序；order.json 里有的按它的顺序排，其余接在后面。"""
+    entries = [(p, read_post(p)) for p in sorted(POSTS.glob("*.md"))]
+    entries.sort(key=lambda x: x[1].get("date", ""), reverse=True)
+    order = read_order()
+    if order:
+        rank = {name: i for i, name in enumerate(order)}
+        entries.sort(key=lambda x: rank.get(x[0].name, len(order)))
+    return entries
+
+
 def rebuild() -> str:
     """构建 + 切版本，返回新版本号。失败抛异常，线上保持旧版本。"""
     with BUILD_LOCK:
@@ -631,8 +752,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if u.path == "/admin/api/list":
             items = []
-            for p in sorted(POSTS.glob("*.md"), reverse=True):
-                d = read_post(p)
+            for p, d in ordered_posts():
                 items.append({k: d[k] for k in ("file", "title", "slug", "date")})
             self._json(items)
             return
@@ -670,6 +790,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(self.save(data))
             elif u.path == "/admin/api/delete":
                 self._json(self.delete(data))
+            elif u.path == "/admin/api/order":
+                self._json(self.reorder(data))
             elif u.path == "/admin/api/image":
                 self._json(self.image(data))
             else:
@@ -709,8 +831,30 @@ class Handler(BaseHTTPRequestHandler):
             f"---\ntitle: {title}\nslug: {slug}\ndate: {date}\nsummary: {summary}\n---\n\n{body.rstrip()}\n",
             encoding="utf-8",
         )
+        # 改了 URL（文件名变了）但原来排过序：保留它的位置
+        if old and old != name:
+            order = read_order()
+            if old in order:
+                write_order([name if x == old else x for x in order])
         rebuild()
         return {"file": name, "url": f"https://qichi.online/posts/{slug}/"}
+
+    def reorder(self, d: dict) -> dict:
+        names = d.get("order")
+        if not isinstance(names, list):
+            raise RuntimeError("order 必须是文件名数组")
+        existing = {p.name for p in POSTS.glob("*.md")}
+        clean = []
+        for n in names:
+            n = str(n)
+            if n in existing and n not in clean:
+                clean.append(n)
+        for p in sorted(POSTS.glob("*.md")):
+            if p.name not in clean:
+                clean.append(p.name)
+        write_order(clean)
+        ver = rebuild()
+        return {"ok": True, "order": clean, "ver": ver}
 
     def media_raw(self) -> dict:
         """音频/视频走这里：请求体就是文件本身，避免 base64 撑大 33%。"""
@@ -785,6 +929,9 @@ class Handler(BaseHTTPRequestHandler):
             raise RuntimeError("没有这篇文章")
         refs = media_refs(target.read_text(encoding="utf-8"))
         target.unlink()
+        order = read_order()
+        if name in order:
+            write_order([x for x in order if x != name])
         rebuild()
         removed = drop_media(refs)
         return {"ok": True, "media_removed": removed}

@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import html
+import json
 import math
 import re
 import shutil
@@ -246,9 +247,24 @@ def render_site() -> None:
         meta.setdefault("title", path.stem)
         meta.setdefault("date", "2026-01-01")
         meta.setdefault("summary", "")
+        meta["_file"] = path.name
         meta["html"] = md_to_html(body)
         posts.append(meta)
     posts.sort(key=lambda m: m["date"], reverse=True)
+
+    # 后台自定义的文章顺序（content/order.json 里的文件名列表）；没列到的排在后面
+    order_file = ROOT / "content" / "order.json"
+    order: list[str] = []
+    if order_file.exists():
+        try:
+            _data = json.loads(order_file.read_text(encoding="utf-8"))
+            if isinstance(_data, list):
+                order = [str(x) for x in _data]
+        except Exception:
+            order = []
+    if order:
+        rank = {name: i for i, name in enumerate(order)}
+        posts.sort(key=lambda m: rank.get(m.get("_file", ""), len(order)))
 
     if OUT.exists():
         for item in sorted(OUT.rglob("*"), key=lambda x: len(x.parts), reverse=True):
