@@ -260,13 +260,14 @@ a:hover{color:var(--gold)}
 body.lb-locked{overflow:hidden}
 .lightbox{
   position:fixed;inset:0;z-index:100;display:flex;align-items:center;justify-content:center;
-  flex-direction:column;gap:12px;padding:28px 22px;
+  flex-direction:column;gap:12px;padding:28px 22px;overflow:hidden;
   background:#0b0817ea;opacity:0;transition:opacity .18s;cursor:zoom-out;
 }
 .lightbox.on{opacity:1}
 .lightbox img{
   max-width:100%;max-height:calc(100vh - 116px);width:auto;height:auto;object-fit:contain;
   border-radius:4px;background:#fff;box-shadow:0 24px 80px #000c;cursor:zoom-out;
+  transform-origin:50% 50%;will-change:transform;
 }
 .lb-cap{max-width:72ch;margin:0;color:#ded8ea;font-size:12.5px;line-height:1.65;text-align:center}
 .lb-cap:empty{display:none}
