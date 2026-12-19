@@ -272,6 +272,8 @@ body.lb-locked{overflow:hidden}
 }
 .lightbox.zoomed img{cursor:grab}
 .lightbox.zoomed.dragging img{cursor:grabbing}
+/* 单击还原大小时平滑过渡；滚轮/拖动会临时移除这个类保持跟手 */
+.lightbox img.zoom-anim{transition:transform .24s cubic-bezier(.22,.7,.25,1)}
 .lb-cap{max-width:72ch;margin:0;color:#ded8ea;font-size:12.5px;line-height:1.65;text-align:center}
 .lb-cap:empty{display:none}
 .lb-close{

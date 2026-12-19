@@ -7,7 +7,7 @@
   var box, big, cap, opened = false, lastFocus = null;
   var scale = 1, tx = 0, ty = 0;
   var MIN_SCALE = 0.5, MAX_SCALE = 8;
-  var drag = null, dragMoved = false, suppressClick = false;
+  var drag = null, dragMoved = false, suppressClick = false, zoomAnimTimer = 0;
 
   function isZoomed() { return Math.abs(scale - 1) > 0.001; }
 
@@ -17,17 +17,34 @@
     if (!isZoomed()) box.classList.remove('dragging');
   }
 
+  function stopZoomAnim() {
+    if (zoomAnimTimer) { clearTimeout(zoomAnimTimer); zoomAnimTimer = 0; }
+    if (big) big.classList.remove('zoom-anim');
+  }
+
   function applyZoom() {
+    stopZoomAnim();                                    // 滚轮/拖动时不要过渡，跟手
     if (scale === 1 && tx === 0 && ty === 0) big.style.transform = '';
     else big.style.transform = 'translate(' + tx + 'px,' + ty + 'px) scale(' + scale + ')';
     syncCursor();
   }
 
-  function resetZoom() {
+  function resetZoom(animate) {
+    var fromZoom = !!big && isZoomed();
     scale = 1; tx = 0; ty = 0;
     drag = null; dragMoved = false;
-    if (big) big.style.transform = '';
     if (box) box.classList.remove('dragging');
+    if (big) {
+      if (animate && fromZoom) {                       // 单击还原：平滑缩回原大小
+        stopZoomAnim();
+        big.classList.add('zoom-anim');
+        big.style.transform = '';
+        zoomAnimTimer = setTimeout(function () { stopZoomAnim(); }, 280);
+      } else {
+        stopZoomAnim();
+        big.style.transform = '';
+      }
+    }
     syncCursor();
   }
 
@@ -64,7 +81,7 @@
       if (suppressClick) { suppressClick = false; return; }   // 刚拖完的那一下不算点击
       if (e.target === box || e.target.classList.contains('lb-close')) { close(); return; }
       if (e.target === big) {
-        if (isZoomed()) resetZoom();                          // 放大后单击：回到原始合适大小
+        if (isZoomed()) resetZoom(true);                    // 放大后单击：动画回到原始合适大小
         else close();
       }
     });
@@ -95,7 +112,7 @@
       drag = null; dragMoved = false;
       box.classList.remove('dragging');
       var reset = e && e.type === 'pointerup' && !moved && isZoomed();
-      if (reset) resetZoom();                                  // 放大状态下单击（没拖动）：回到原始大小
+      if (reset) resetZoom(true);                              // 放大状态下单击（没拖动）：动画回到原始大小
       if (moved || reset) {
         suppressClick = true;
         setTimeout(function () { suppressClick = false; }, 0);
