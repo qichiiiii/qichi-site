@@ -27,6 +27,26 @@ from urllib.parse import parse_qs, unquote, urlparse
 SRC = Path.home() / "qichi-site-src"
 POSTS = SRC / "content" / "posts"
 ORDER_FILE = SRC / "content" / "order.json"
+SITES = {
+    "public": {
+        "posts": POSTS,
+        "order": ORDER_FILE,
+        "media": SRC / "static" / "media",
+        "media_url": "/assets/media",
+        "prefix": "",
+    },
+    "private": {
+        "posts": SRC / "content_hidden" / "posts",
+        "order": SRC / "content_hidden" / "order.json",
+        "media": SRC / "static_hidden" / "media",
+        "media_url": "/qichiiiii/assets/media",
+        "prefix": "/qichiiiii",
+    },
+}
+
+
+def site_cfg(site: str) -> dict:
+    return SITES["private"] if site == "private" else SITES["public"]
 BASE = Path.home() / "blog" / "caddy" / "config" / "qichi-site"
 RELEASES = BASE / "releases"
 CURRENT = BASE / "current"
@@ -57,6 +77,11 @@ body{margin:0;font:14px/1.7 system-ui,-apple-system,"Segoe UI","PingFang SC","Mi
      color:var(--fg);background:var(--bg)}
 header{display:flex;align-items:center;justify-content:space-between;padding:14px 20px;border-bottom:1px solid var(--line)}
 header b{font-weight:600;letter-spacing:.08em}
+header .tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.sites{display:inline-flex;gap:6px;margin-right:4px}
+.site-btn{font-size:12px;padding:5px 11px}
+.site-btn.on{background:var(--accent);border-color:var(--accent);color:#fff}
+.site-btn.on:hover{color:#fff}
 main{display:grid;grid-template-columns:280px 1fr;min-height:calc(100vh - 53px)}
 aside{border-right:1px solid var(--line);padding:12px;overflow:auto;max-height:calc(100vh - 53px)}
 aside a{display:block;padding:9px 10px;border-radius:6px;color:inherit;text-decoration:none;font-size:13px}
@@ -102,7 +127,11 @@ button.danger:hover{border-color:#c00;color:#c00}
 @media(max-width:760px){main{grid-template-columns:1fr}aside{border-right:0;border-bottom:1px solid var(--line);max-height:38vh}}
 </style></head><body>
 <header><b>文章后台</b>
-  <span>
+  <span class="tools">
+    <span class="sites">
+      <button type="button" id="site-public" class="site-btn on" onclick="switchSite('public')">公开站</button>
+      <button type="button" id="site-private" class="site-btn" onclick="switchSite('private')">隐藏站</button>
+    </span>
     <input type="file" id="up" accept=".md,.markdown,text/markdown" hidden onchange="importFile(event)">
     <button onclick="document.getElementById('up').click()">⇪ 导入 .md</button>
     <button onclick="neu()">＋ 新建</button>
@@ -136,13 +165,16 @@ button.danger:hover{border-color:#c00;color:#c00}
 </main>
 <script>
 const CSRF = "%CSRF%";
+const API = "/qichiiiii/admin/api";
+let site = "public";
+try { if (localStorage.getItem("qichi-admin-site") === "private") site = "private"; } catch (e) {}
 let cur = null, posts = [];
 const $ = id => document.getElementById(id);
 const msg = (t, k) => { const m = $("msg"); m.textContent = t; m.className = k || ""; };
 
 async function api(p, opt) {
   opt = opt || {};
-  opt.headers = Object.assign({"X-Admin-Token": CSRF, "Content-Type": "application/json"}, opt.headers || {});
+  opt.headers = Object.assign({"X-Admin-Token": CSRF, "X-Site": site, "Content-Type": "application/json"}, opt.headers || {});
   const r = await fetch(p, opt);
   if (!r.ok) throw new Error((await r.text()) || r.status);
   return r.headers.get("content-type")?.includes("json") ? r.json() : r.text();
@@ -226,7 +258,7 @@ async function saveOrder(order) {
   ordering = true;
   msg("保存文章顺序中…");
   try {
-    await api("/admin/api/order", {method: "POST", body: JSON.stringify({order: order})});
+    await api(API + "/order", {method: "POST", body: JSON.stringify({order: order})});
     await load();
     msg("文章顺序已更新并发布", "ok");
   } catch (e) {
@@ -235,10 +267,10 @@ async function saveOrder(order) {
   } finally { ordering = false; }
 }
 
-async function load() { posts = await api("/admin/api/list"); render(); }
+async function load() { posts = await api(API + "/list"); render(); }
 
 async function open(f) {
-  const d = await api("/admin/api/get?file=" + encodeURIComponent(f));
+  const d = await api(API + "/get?file=" + encodeURIComponent(f));
   cur = d.file;
   $("title").value = d.title; $("date").value = d.date; $("slug").value = d.slug;
   $("summary").value = d.summary; $("body").value = d.body;
@@ -251,7 +283,7 @@ function neu() {
   $("title").value = ""; $("summary").value = ""; $("body").value = "";
   $("date").value = t.toISOString().slice(0, 10);
   $("slug").value = "";
-  api("/admin/api/next-slug").then(function (d) { $("slug").value = d.slug; })
+  api(API + "/next-slug").then(function (d) { $("slug").value = d.slug; })
     .catch(function () {});
   render(); msg("新建：URL 默认按顺序排，想自己定就改");
   $("title").focus();
@@ -274,7 +306,7 @@ async function rawUploadImage(file) {
     fr.readAsDataURL(file);
   });
   const compress = document.getElementById("imgCompress") ? document.getElementById("imgCompress").checked : true;
-  return await api("/admin/api/image", {method: "POST", body: JSON.stringify({name: file.name, data: data, compress: compress})});
+  return await api(API + "/image", {method: "POST", body: JSON.stringify({name: file.name, data: data, compress: compress})});
 }
 
 async function uploadImage(file) {
@@ -378,9 +410,9 @@ async function uploadFile(file) {
   if (kind === "image") {                       // 图片走 base64，和粘贴共用一条路
     return await uploadImage(file);
   }
-  var r = await fetch("/admin/api/media", {
+  var r = await fetch(API + "/media", {
     method: "POST",
-    headers: {"X-Admin-Token": CSRF, "Content-Type": file.type, "X-File-Name": encodeURIComponent(file.name)},
+    headers: {"X-Admin-Token": CSRF, "X-Site": site, "Content-Type": file.type, "X-File-Name": encodeURIComponent(file.name)},
     body: file
   });
   if (!r.ok) throw new Error((await r.text()) || r.status);
@@ -445,7 +477,7 @@ async function save() {
   if (pendingImgs.length && !confirm("还有 " + pendingImgs.length + " 张本地图片没替换（页面上会显示不出来），仍要保存发布吗？")) return;
   msg("保存中…");
   try {
-    const d = await api("/admin/api/save", {method: "POST", body: JSON.stringify({
+    const d = await api(API + "/save", {method: "POST", body: JSON.stringify({
       file: cur, title: $("title").value, date: $("date").value, slug: $("slug").value,
       summary: $("summary").value, body: $("body").value
     })});
@@ -458,7 +490,7 @@ async function del() {
   if (!cur) return msg("先选一篇文章", "err");
   if (!confirm("删除《" + $("title").value + "》？会从线上撤下（文件移到 _trash）")) return;
   try {
-    var r = await api("/admin/api/delete", {method: "POST", body: JSON.stringify({file: cur})});
+    var r = await api(API + "/delete", {method: "POST", body: JSON.stringify({file: cur})});
     cur = null; $("title").value = $("slug").value = $("summary").value = $("body").value = "";
     await load();
     var extra = (r && r.media_removed && r.media_removed.length) ? ("，顺带清掉 " + r.media_removed.length + " 个没人引用的附件") : "";
@@ -487,7 +519,7 @@ function parseMd(text) {
 async function importMd(file) {
   const text = await file.text();
   const {meta, body} = parseMd(text);
-  const d = await api("/admin/api/next-slug").catch(function () { return {slug: ""}; });
+  const d = await api(API + "/next-slug").catch(function () { return {slug: ""}; });
   cur = null;                                   // 当作新文章，点保存才发布
   $("title").value = meta.title || file.name.replace(/\.[^.]+$/, "");
   $("date").value = meta.date || new Date().toISOString().slice(0, 10);
@@ -535,6 +567,24 @@ document.addEventListener("drop", async function (ev) {
   else if (pendingImgs.length) $("upstate").textContent = "还剩 " + pendingImgs.length + " 张本地图片未替换";
 });
 
+function paintSite() {
+  ["public", "private"].forEach(function (k) {
+    var b = document.getElementById("site-" + k);
+    if (b) b.classList.toggle("on", site === k);
+  });
+}
+async function switchSite(s) {
+  if (s === site) return;
+  site = s;
+  try { localStorage.setItem("qichi-admin-site", s); } catch (e) {}
+  paintSite();
+  cur = null;
+  $("title").value = $("slug").value = $("summary").value = $("body").value = "";
+  await load();
+  if (posts[0]) open(posts[0].file); else render();
+  msg("已切换到" + (s === "private" ? "隐藏站（/qichiiiii/）" : "公开站"), "ok");
+}
+paintSite();
 load().then(() => { if (posts[0]) open(posts[0].file); });
 </script>
 </body></html>
@@ -592,14 +642,14 @@ def media_refs(text: str) -> set[str]:
     return set(re.findall(r"/assets/media/([A-Za-z0-9._-]+)", text))
 
 
-def drop_media(refs: set[str]) -> list[str]:
+def drop_media(refs: set[str], cfg: dict) -> list[str]:
     """真删：把「被删文章引用过、且没有别的文章再引用」的附件直接 unlink。"""
     if not refs:
         return []
     used: set[str] = set()
-    for q in POSTS.glob("*.md"):
+    for q in cfg["posts"].glob("*.md"):
         used |= media_refs(q.read_text(encoding="utf-8"))
-    media = SRC / "static" / "media"
+    media = cfg["media"]
     removed = []
     for name in sorted(refs - used):
         f = media / name
@@ -643,15 +693,15 @@ def transcode(src: Path, kind: str) -> tuple[Path, dict]:
     return final, {"after": after}
 
 
-def next_slug() -> str:
+def next_slug(posts: Path) -> str:
     """没手填 URL 时按顺序往后排：已有 1/2/3 就给 4。"""
     nums = []
-    for q in POSTS.glob("*.md"):
+    for q in posts.glob("*.md"):
         m = read_post(q)
         sl = m.get("slug", "")
         if sl.isdigit():
             nums.append(int(sl))
-    return str(max(nums) + 1) if nums else str(len(list(POSTS.glob("*.md"))) + 1)
+    return str(max(nums) + 1) if nums else str(len(list(posts.glob("*.md"))) + 1)
 
 
 def read_post(path: Path) -> dict:
@@ -675,24 +725,24 @@ def read_post(path: Path) -> dict:
     }
 
 
-def read_order() -> list[str]:
+def read_order(order_file: Path) -> list[str]:
     try:
-        data = json.loads(ORDER_FILE.read_text(encoding="utf-8"))
+        data = json.loads(order_file.read_text(encoding="utf-8"))
         return [str(x) for x in data] if isinstance(data, list) else []
     except Exception:
         return []
 
 
-def write_order(names: list[str]) -> None:
-    ORDER_FILE.parent.mkdir(parents=True, exist_ok=True)
-    ORDER_FILE.write_text(json.dumps(names, ensure_ascii=False, indent=1) + NL, encoding="utf-8")
+def write_order(order_file: Path, names: list[str]) -> None:
+    order_file.parent.mkdir(parents=True, exist_ok=True)
+    order_file.write_text(json.dumps(names, ensure_ascii=False, indent=1) + NL, encoding="utf-8")
 
 
-def ordered_posts() -> list[tuple[Path, dict]]:
+def ordered_posts(posts: Path, order_file: Path) -> list[tuple[Path, dict]]:
     """与 build.py 相同：默认日期倒序；order.json 里有的按它的顺序排，其余接在后面。"""
-    entries = [(p, read_post(p)) for p in sorted(POSTS.glob("*.md"))]
+    entries = [(p, read_post(p)) for p in sorted(posts.glob("*.md"))]
     entries.sort(key=lambda x: x[1].get("date", ""), reverse=True)
-    order = read_order()
+    order = read_order(order_file)
     if order:
         rank = {name: i for i, name in enumerate(order)}
         entries.sort(key=lambda x: rank.get(x[0].name, len(order)))
@@ -742,24 +792,28 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):  # 只记到 stderr，别刷屏
         pass
 
+    def _site(self) -> dict:
+        return site_cfg("private" if self.headers.get("X-Site") == "private" else "public")
+
     def do_GET(self):  # noqa: N802
         u = urlparse(self.path)
         if u.path in ("/admin", "/admin/"):
             self._send(200, PAGE.replace("%CSRF%", CSRF).encode("utf-8"), "text/html; charset=utf-8")
             return
+        cfg = self._site()
         if u.path == "/admin/api/next-slug":
-            self._json({"slug": next_slug()})
+            self._json({"slug": next_slug(cfg["posts"])})
             return
         if u.path == "/admin/api/list":
             items = []
-            for p, d in ordered_posts():
+            for p, d in ordered_posts(cfg["posts"], cfg["order"]):
                 items.append({k: d[k] for k in ("file", "title", "slug", "date")})
             self._json(items)
             return
         if u.path == "/admin/api/get":
             name = parse_qs(u.query).get("file", [""])[0]
-            target = POSTS / name
-            if not name.endswith(".md") or target.parent != POSTS or not target.exists():
+            target = cfg["posts"] / name
+            if not name.endswith(".md") or target.parent != cfg["posts"] or not target.exists():
                 self._err(404, "没有这篇文章")
                 return
             self._json(read_post(target))
@@ -773,7 +827,7 @@ class Handler(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         if u.path == "/admin/api/media":
             try:
-                self._json(self.media_raw())
+                self._json(self.media_raw(self._site()))
             except Exception as e:
                 self._err(500, str(e))
             return
@@ -785,15 +839,16 @@ class Handler(BaseHTTPRequestHandler):
             self._err(400, "bad json")
             return
 
+        cfg = self._site()
         try:
             if u.path == "/admin/api/save":
-                self._json(self.save(data))
+                self._json(self.save(data, cfg))
             elif u.path == "/admin/api/delete":
-                self._json(self.delete(data))
+                self._json(self.delete(data, cfg))
             elif u.path == "/admin/api/order":
-                self._json(self.reorder(data))
+                self._json(self.reorder(data, cfg))
             elif u.path == "/admin/api/image":
-                self._json(self.image(data))
+                self._json(self.image(data, cfg))
             else:
                 self._err(404, "not found")
         except Exception as e:  # 任何失败都原样回给前端
@@ -801,7 +856,7 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---- 业务 ----
 
-    def save(self, d: dict) -> dict:
+    def save(self, d: dict, cfg: dict) -> dict:
         title = (d.get("title") or "").strip()
         slug = (d.get("slug") or "").strip().lower()
         date = (d.get("date") or "").strip() or datetime.now().strftime("%Y-%m-%d")
@@ -810,19 +865,20 @@ class Handler(BaseHTTPRequestHandler):
 
         if not title:
             raise RuntimeError("标题不能为空")
+        posts = cfg["posts"]
         if not slug:
-            slug = next_slug()
+            slug = next_slug(posts)
         if not re.fullmatch(r"[a-z0-9-]{1,60}", slug or ""):
             raise RuntimeError("URL 片段只能用英文小写、数字和连字符，最多 60 个字符")
         if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):
             raise RuntimeError("日期格式应为 2026-12-03")
 
         name = f"{date}-{slug}.md"
-        target = POSTS / name
+        target = posts / name
         old = d.get("file")
         if old and old != name:
-            oldp = POSTS / old
-            if oldp.parent == POSTS and oldp.exists():
+            oldp = posts / old
+            if oldp.parent == posts and oldp.exists():
                 oldp.unlink()
         if target.exists() and d.get("file") != name:
             raise RuntimeError(f"{name} 已存在，换个 URL 片段")
@@ -833,30 +889,31 @@ class Handler(BaseHTTPRequestHandler):
         )
         # 改了 URL（文件名变了）但原来排过序：保留它的位置
         if old and old != name:
-            order = read_order()
+            order = read_order(cfg["order"])
             if old in order:
-                write_order([name if x == old else x for x in order])
+                write_order(cfg["order"], [name if x == old else x for x in order])
         rebuild()
-        return {"file": name, "url": f"https://qichi.online/posts/{slug}/"}
+        return {"file": name, "url": f"https://qichi.online{cfg['prefix']}/posts/{slug}/"}
 
-    def reorder(self, d: dict) -> dict:
+    def reorder(self, d: dict, cfg: dict) -> dict:
         names = d.get("order")
         if not isinstance(names, list):
             raise RuntimeError("order 必须是文件名数组")
-        existing = {p.name for p in POSTS.glob("*.md")}
+        posts = cfg["posts"]
+        existing = {p.name for p in posts.glob("*.md")}
         clean = []
         for n in names:
             n = str(n)
             if n in existing and n not in clean:
                 clean.append(n)
-        for p in sorted(POSTS.glob("*.md")):
+        for p in sorted(posts.glob("*.md")):
             if p.name not in clean:
                 clean.append(p.name)
-        write_order(clean)
+        write_order(cfg["order"], clean)
         ver = rebuild()
         return {"ok": True, "order": clean, "ver": ver}
 
-    def media_raw(self) -> dict:
+    def media_raw(self, cfg: dict) -> dict:
         """音频/视频走这里：请求体就是文件本身，避免 base64 撑大 33%。"""
         types = {
             "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp",
@@ -878,7 +935,7 @@ class Handler(BaseHTTPRequestHandler):
         name = unquote(self.headers.get("X-File-Name") or "media")
         stem = re.sub(r"[^a-z0-9]+", "-", Path(name).stem.lower()).strip("-")[:30] or "media"
         fname = f"{datetime.now():%Y%m%d-%H%M%S}-{stem}.{ext}"
-        media = SRC / "static" / "media"
+        media = cfg["media"]
         media.mkdir(parents=True, exist_ok=True)
         left = length
         with open(media / fname, "wb") as fh:
@@ -894,11 +951,11 @@ class Handler(BaseHTTPRequestHandler):
         if FFMPEG and info["kind"] in ("audio", "video"):
             out, info2 = transcode(out, info["kind"])
             info.update(info2)
-        info.update({"url": f"/assets/media/{out.name}", "name": out.name})
+        info.update({"url": f"{cfg['media_url']}/{out.name}", "name": out.name})
         rebuild()
         return info
 
-    def image(self, d: dict) -> dict:
+    def image(self, d: dict, cfg: dict) -> dict:
         name = (d.get("name") or "image.png").strip()
         data = d.get("data") or ""
         m = re.match(r"^data:image/(png|jpeg|gif|webp);base64,(.+)$", data, re.S)
@@ -910,7 +967,7 @@ class Handler(BaseHTTPRequestHandler):
             raise RuntimeError("图片超过 8MB")
         stem = re.sub(r"[^a-z0-9]+", "-", Path(name).stem.lower()).strip("-")[:30] or "img"
         fname = f"{datetime.now():%Y%m%d-%H%M%S}-{stem}.{ext}"
-        media = SRC / "static" / "media"
+        media = cfg["media"]
         media.mkdir(parents=True, exist_ok=True)
         out = media / fname
         out.write_bytes(raw)
@@ -918,22 +975,23 @@ class Handler(BaseHTTPRequestHandler):
         if d.get("compress", True):
             out, info2 = optimize_image(out)
             info.update(info2)
-        info.update({"url": f"/assets/media/{out.name}", "name": out.name})
+        info.update({"url": f"{cfg['media_url']}/{out.name}", "name": out.name})
         rebuild()
         return info
 
-    def delete(self, d: dict) -> dict:
+    def delete(self, d: dict, cfg: dict) -> dict:
+        posts = cfg["posts"]
         name = d.get("file") or ""
-        target = POSTS / name
-        if not name.endswith(".md") or target.parent != POSTS or not target.exists():
+        target = posts / name
+        if not name.endswith(".md") or target.parent != posts or not target.exists():
             raise RuntimeError("没有这篇文章")
         refs = media_refs(target.read_text(encoding="utf-8"))
         target.unlink()
-        order = read_order()
+        order = read_order(cfg["order"])
         if name in order:
-            write_order([x for x in order if x != name])
+            write_order(cfg["order"], [x for x in order if x != name])
+        removed = drop_media(refs, cfg)
         rebuild()
-        removed = drop_media(refs)
         return {"ok": True, "media_removed": removed}
 
 
@@ -942,6 +1000,8 @@ if __name__ == "__main__":
         print(rebuild())
         raise SystemExit(0)
     (SRC / "content" / "posts").mkdir(parents=True, exist_ok=True)
+    (SRC / "content_hidden" / "posts").mkdir(parents=True, exist_ok=True)
+    (SRC / "static_hidden" / "media").mkdir(parents=True, exist_ok=True)
     srv = ThreadingHTTPServer((HOST, PORT), Handler)
-    print(f"admin on http://{HOST}:{PORT}/admin/", flush=True)
+    print(f"admin on http://{HOST}:{PORT}/qichiiiii/admin/", flush=True)
     srv.serve_forever()

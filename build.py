@@ -232,15 +232,12 @@ def build_waveform(palette, inner: str, inner_a: float) -> str:
 
 # ---------- 页面 ----------
 
-def render_site() -> None:
-    base = (ROOT / "templates" / "base.html").read_text(encoding="utf-8")
-    index_tpl = (ROOT / "templates" / "index.html").read_text(encoding="utf-8")
-    list_tpl = (ROOT / "templates" / "list.html").read_text(encoding="utf-8")
-    post_tpl = (ROOT / "templates" / "post.html").read_text(encoding="utf-8")
-    page_tpl = (ROOT / "templates" / "page.html").read_text(encoding="utf-8")
+HIDDEN_PREFIX = "/qichiiiii"
 
+
+def _load_posts(posts_dir: Path, order_file: Path, prefix: str) -> list[dict]:
     posts = []
-    for path in sorted((ROOT / "content" / "posts").glob("*.md")):
+    for path in sorted(posts_dir.glob("*.md")):
         raw = path.read_text(encoding="utf-8")
         meta, body = read_front_matter(raw)
         meta.setdefault("slug", path.stem)
@@ -248,40 +245,41 @@ def render_site() -> None:
         meta.setdefault("date", "2026-01-01")
         meta.setdefault("summary", "")
         meta["_file"] = path.name
-        meta["html"] = md_to_html(body)
+        page_html = md_to_html(body)
+        if prefix:
+            # 隐藏站里旧文章的图片/音视频是 /assets/media/...，统一补上站点前缀
+            page_html = re.sub(r"([\"'])/assets/media/",
+                               lambda m: m.group(1) + prefix + "/assets/media/", page_html)
+        meta["html"] = page_html
         posts.append(meta)
     posts.sort(key=lambda m: m["date"], reverse=True)
 
-    # 后台自定义的文章顺序（content/order.json 里的文件名列表）；没列到的排在后面
-    order_file = ROOT / "content" / "order.json"
+    # 后台自定义的文章顺序（order.json 里的文件名列表）；没列到的排在后面
     order: list[str] = []
     if order_file.exists():
         try:
-            _data = json.loads(order_file.read_text(encoding="utf-8"))
-            if isinstance(_data, list):
-                order = [str(x) for x in _data]
+            data = json.loads(order_file.read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                order = [str(x) for x in data]
         except Exception:
             order = []
     if order:
         rank = {name: i for i, name in enumerate(order)}
         posts.sort(key=lambda m: rank.get(m.get("_file", ""), len(order)))
+    return posts
 
-    if OUT.exists():
-        for item in sorted(OUT.rglob("*"), key=lambda x: len(x.parts), reverse=True):
-            if item.is_file() or item.is_symlink():
-                item.unlink()
-            else:
-                item.rmdir()
-    OUT.mkdir(parents=True, exist_ok=True)
-    assets = OUT / "assets"
-    # 静态资源版本号：内容一变 URL 就变，浏览器不会继续用旧缓存
-    import hashlib
-    _h = hashlib.sha1()
-    for _name in ("style.css", "blocks.js", "toc.js", "lightbox.js"):
-        _h.update((ROOT / "static" / _name).read_bytes())
-    asset_v = _h.hexdigest()[:10]
 
-    shutil.copytree(ROOT / "static", assets)
+def _build_site(templates, content_dir: Path, out_dir: Path, prefix: str,
+                extra_media: Path | None, shared_assets: Path, asset_v: str) -> int:
+    base, index_tpl, list_tpl, post_tpl, page_tpl = templates
+    posts = _load_posts(content_dir / "posts", content_dir / "order.json", prefix)
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    assets = out_dir / "assets"
+    ignore = shutil.ignore_patterns("media") if prefix else None
+    shutil.copytree(shared_assets, assets, ignore=ignore)
+    if extra_media is not None and extra_media.is_dir():
+        shutil.copytree(extra_media, assets / "media", dirs_exist_ok=True)
     (assets / "wave.svg").write_text(build_waveform(PALETTE_DAY, "#ffffff", 0.22), encoding="utf-8")
     (assets / "wave-dark.svg").write_text(build_waveform(PALETTE_NIGHT, "#38254b", 0.32), encoding="utf-8")
 
@@ -291,10 +289,11 @@ def render_site() -> None:
             "description": html.escape(desc),
             "site_title": SITE_TITLE,
             "site_url": SITE_URL,
-            "canonical": SITE_URL + canonical,
+            "canonical": SITE_URL + prefix + canonical,
             "body_class": page_class,
             "nav_posts": ' aria-current="page"' if canonical.startswith("/posts") else "",
             "content": body,
+            "base": prefix,
             "asset_v": asset_v,
             "year": "2026",
         })
@@ -302,18 +301,18 @@ def render_site() -> None:
     # 首页
     items = []
     for p in posts:
-        items.append(f"""      <a class="entry" href="/posts/{p['slug']}/">
+        items.append(f"""      <a class="entry" href="{prefix}/posts/{p['slug']}/">
         <div class="entry-meta"><time datetime="{p['date']}">{fmt_date(p['date'])}</time></div>
         <h3 class="entry-title">{html.escape(p['title'])}</h3>
         <p class="entry-sum">{html.escape(p['summary'])}</p>
       </a>""")
-    entries_html = "\n".join(items) if items else '<p class="empty">还没有文章。</p>'
+    entries_html = chr(10).join(items) if items else '<p class="empty">还没有文章。</p>'
 
-    (OUT / "index.html").write_text(
+    (out_dir / "index.html").write_text(
         wrap(SITE_TITLE, SITE_DESC, index_tpl, "home", "/"), encoding="utf-8")
 
-    (OUT / "posts").mkdir(parents=True, exist_ok=True)
-    (OUT / "posts" / "index.html").write_text(
+    (out_dir / "posts").mkdir(parents=True, exist_ok=True)
+    (out_dir / "posts" / "index.html").write_text(
         wrap("文章", SITE_DESC, fill(list_tpl, {"entries": entries_html}),
              "listing", "/posts/"), encoding="utf-8")
 
@@ -326,21 +325,21 @@ def render_site() -> None:
             "summary": html.escape(p["summary"]),
             "content": p["html"],
         })
-        outdir = OUT / "posts" / p["slug"]
+        outdir = out_dir / "posts" / p["slug"]
         outdir.mkdir(parents=True, exist_ok=True)
         (outdir / "index.html").write_text(
             wrap(p["title"], p["summary"] or SITE_DESC, body, "reading",
                  f"/posts/{p['slug']}/"), encoding="utf-8")
 
     # 独立页面
-    for path in sorted((ROOT / "content").glob("*.md")):
+    for path in sorted(content_dir.glob("*.md")):
         meta, body_md = read_front_matter(path.read_text(encoding="utf-8"))
         slug = meta.get("slug", path.stem)
         body = fill(page_tpl, {
             "title": html.escape(meta.get("title", slug)),
             "content": md_to_html(body_md),
         })
-        outdir = OUT / slug
+        outdir = out_dir / slug
         outdir.mkdir(parents=True, exist_ok=True)
         (outdir / "index.html").write_text(
             wrap(meta.get("title", slug), SITE_DESC, body, "reading", f"/{slug}/"),
@@ -349,9 +348,41 @@ def render_site() -> None:
     # 404
     notfound = ('<main class="wrap"><div class="notfound">'
                 '<p class="eyebrow">404</p><h1>这一格是空的</h1>'
-                '<p>页面不存在，或者被清掉了。<a href="/">回首页</a></p></div></main>')
-    (OUT / "404.html").write_text(
+                f'<p>页面不存在，或者被清掉了。<a href="{prefix}/">回首页</a></p></div></main>')
+    (out_dir / "404.html").write_text(
         wrap("404", SITE_DESC, notfound, "reading", "/404.html"), encoding="utf-8")
+    return len(posts)
+
+
+def render_site() -> None:
+    templates = (
+        (ROOT / "templates" / "base.html").read_text(encoding="utf-8"),
+        (ROOT / "templates" / "index.html").read_text(encoding="utf-8"),
+        (ROOT / "templates" / "list.html").read_text(encoding="utf-8"),
+        (ROOT / "templates" / "post.html").read_text(encoding="utf-8"),
+        (ROOT / "templates" / "page.html").read_text(encoding="utf-8"),
+    )
+
+    if OUT.exists():
+        for item in sorted(OUT.rglob("*"), key=lambda x: len(x.parts), reverse=True):
+            if item.is_file() or item.is_symlink():
+                item.unlink()
+            else:
+                item.rmdir()
+    OUT.mkdir(parents=True, exist_ok=True)
+
+    # 静态资源版本号：内容一变 URL 就变，浏览器不会继续用旧缓存
+    import hashlib
+    _h = hashlib.sha1()
+    for _name in ("style.css", "blocks.js", "toc.js", "lightbox.js"):
+        _h.update((ROOT / "static" / _name).read_bytes())
+    asset_v = _h.hexdigest()[:10]
+
+    n_public = _build_site(templates, ROOT / "content", OUT, "", None,
+                           ROOT / "static", asset_v)
+    n_hidden = _build_site(templates, ROOT / "content_hidden",
+                           OUT / HIDDEN_PREFIX.strip("/"), HIDDEN_PREFIX,
+                           ROOT / "static_hidden" / "media", ROOT / "static", asset_v)
 
     if "--dev" in sys.argv:
         dev = ROOT / "_dev"
@@ -359,7 +390,7 @@ def render_site() -> None:
             shutil.copy(f, OUT / f.name)
         print("已带上调试页（--dev）")
 
-    print(f"构建完成：{len(posts)} 篇文章 → {OUT}")
+    print(f"构建完成：公开 {n_public} 篇 / 隐藏 {n_hidden} 篇 → {OUT}")
 
 
 if __name__ == "__main__":

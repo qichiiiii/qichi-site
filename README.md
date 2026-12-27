@@ -161,9 +161,18 @@ URL 由 `slug` 决定（`/posts/<slug>/`），文件名只影响排序。
 
 顺序存在服务器的 `content/order.json`（文件名数组，从新到旧按显示顺序），`build.py` 读取它；不在列表里的文章按日期倒序接在后面。没动过顺序时默认仍是日期倒序。后台新建、删除文章会自动同步这个文件。
 
-## 网页后台（/admin）
 
-浏览器打开 <https://qichi.online/admin>，输入密码即可增删文章。保存后服务器会**自动重新构建并切换版本**，不用在本机做任何事。
+## 隐藏站（/qichiiiii/）
+
+- 公开站：`https://qichi.online/`，内容在 `content/posts/`（+ `content/order.json`），附件在 `static/media/`（构建后 `/assets/media/...`）。
+- 隐藏站：`https://qichi.online/qichiiiii/`，内容在 `content_hidden/posts/`（+ `content_hidden/order.json`），附件在 `static_hidden/media/`（构建后 `/qichiiiii/assets/media/...`）。没有密码，公开站不链接它。
+- `build.py` 一次构建两套站：公开站输出到 `out/`，隐藏站输出到 `out/qichiiiii/`；模板里统一用 `{{base}}` 拼站内路径。
+- 后台 `https://qichi.online/qichiiiii/admin` 靠 Caddy 反代（`uri strip_prefix /qichiiiii` 后交给本机 8787 的 admin 服务）；请求用 `X-Site: public|private` 区分两套数据。
+- 隐藏站文章里旧的 `/assets/media/...` 地址会在构建时自动补成 `/qichiiiii/assets/media/...`。
+
+## 网页后台（/qichiiiii/admin）
+
+浏览器打开 <https://qichi.online/qichiiiii/admin>（不再设密码）。页头有「公开站 / 隐藏站」切换，两套文章独立管理。保存后服务器会**自动重新构建并切换版本**，不用在本机做任何事。
 
 - **支持直接上传 `.md` 文件**：点「↑ 上传 .md」可多选，带 front-matter 就按里面的 title/slug/date/summary；没有就按文件名推断（标题=文件名、URL=文件名转小写连字符）。同 slug 再上传视为覆盖。
 - 认证走 Caddy 的 HTTP Basic Auth，密码只以 bcrypt 哈希存在 `Caddyfile` 里；
@@ -175,7 +184,7 @@ URL 由 `slug` 决定（`/posts/<slug>/`），文件名只影响排序。
 
 `deploy.sh` 现在不在本机构建，而是：
 
-1. 先把服务器上的 `content/` 拉回来并**整目录覆盖**本地（服务器是唯一来源）；
+1. 先把服务器上的 `content/` 和 `content_hidden/` 拉回来并**整目录覆盖**本地（服务器是唯一来源）；
 2. 上传源码到 `~/qichi-site-src`；
 3. 在服务器上 `python3 build.py`，成功后才切换 `current` 软链。
 

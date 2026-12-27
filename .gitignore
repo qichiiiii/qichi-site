@@ -21,3 +21,6 @@ _dev/
 
 # 文章顺序属于内容数据，只在服务器，不进 git
 content/order.json
+
+# 隐藏站文章数据，只存在服务器，不进 git
+content_hidden/
