@@ -488,7 +488,7 @@ async function save() {
 
 async function del() {
   if (!cur) return msg("先选一篇文章", "err");
-  if (!confirm("删除《" + $("title").value + "》？会从线上撤下（文件移到 _trash）")) return;
+  if (!confirm("删除《" + $("title").value + "》？文章和它引用的附件会从服务器永久删除，不可恢复。")) return;
   try {
     var r = await api(API + "/delete", {method: "POST", body: JSON.stringify({file: cur})});
     cur = null; $("title").value = $("slug").value = $("summary").value = $("body").value = "";
