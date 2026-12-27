@@ -314,7 +314,7 @@ def render_site() -> None:
 
     (OUT / "posts").mkdir(parents=True, exist_ok=True)
     (OUT / "posts" / "index.html").write_text(
-        wrap(f"文章 · {SITE_TITLE}", SITE_DESC, fill(list_tpl, {"entries": entries_html}),
+        wrap("文章", SITE_DESC, fill(list_tpl, {"entries": entries_html}),
              "listing", "/posts/"), encoding="utf-8")
 
     # 文章页
@@ -329,7 +329,7 @@ def render_site() -> None:
         outdir = OUT / "posts" / p["slug"]
         outdir.mkdir(parents=True, exist_ok=True)
         (outdir / "index.html").write_text(
-            wrap(f"{p['title']} · {SITE_TITLE}", p["summary"] or SITE_DESC, body, "reading",
+            wrap(p["title"], p["summary"] or SITE_DESC, body, "reading",
                  f"/posts/{p['slug']}/"), encoding="utf-8")
 
     # 独立页面
@@ -343,7 +343,7 @@ def render_site() -> None:
         outdir = OUT / slug
         outdir.mkdir(parents=True, exist_ok=True)
         (outdir / "index.html").write_text(
-            wrap(f"{meta.get('title', slug)} · {SITE_TITLE}", SITE_DESC, body, "reading", f"/{slug}/"),
+            wrap(meta.get("title", slug), SITE_DESC, body, "reading", f"/{slug}/"),
             encoding="utf-8")
 
     # 404
@@ -351,7 +351,7 @@ def render_site() -> None:
                 '<p class="eyebrow">404</p><h1>这一格是空的</h1>'
                 '<p>页面不存在，或者被清掉了。<a href="/">回首页</a></p></div></main>')
     (OUT / "404.html").write_text(
-        wrap(f"404 · {SITE_TITLE}", SITE_DESC, notfound, "reading", "/404.html"), encoding="utf-8")
+        wrap("404", SITE_DESC, notfound, "reading", "/404.html"), encoding="utf-8")
 
     if "--dev" in sys.argv:
         dev = ROOT / "_dev"
