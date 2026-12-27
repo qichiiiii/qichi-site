@@ -165,7 +165,7 @@ button.danger:hover{border-color:#c00;color:#c00}
 </main>
 <script>
 const CSRF = "%CSRF%";
-const API = "/qichiiiii/admin/api";
+const API = "/admin/api";
 let site = "public";
 try { if (localStorage.getItem("qichi-admin-site") === "private") site = "private"; } catch (e) {}
 let cur = null, posts = [];
@@ -1003,5 +1003,5 @@ if __name__ == "__main__":
     (SRC / "content_hidden" / "posts").mkdir(parents=True, exist_ok=True)
     (SRC / "static_hidden" / "media").mkdir(parents=True, exist_ok=True)
     srv = ThreadingHTTPServer((HOST, PORT), Handler)
-    print(f"admin on http://{HOST}:{PORT}/qichiiiii/admin/", flush=True)
+    print(f"admin on http://{HOST}:{PORT}/admin/", flush=True)
     srv.serve_forever()
