@@ -26,7 +26,7 @@ except ImportError:
 
 ROOT = Path(__file__).resolve().parent
 OUT = ROOT / "out"
-SITE_TITLE = "栖迟"
+SITE_TITLE = "QICHI"
 SITE_DESC = "给日常留一个落点。记录文字、声音，以及偶然闪过的灵感。"
 SITE_URL = "https://qichi.online"
 AUTHOR = "陈起贤"
@@ -310,7 +310,7 @@ def render_site() -> None:
     entries_html = "\n".join(items) if items else '<p class="empty">还没有文章。</p>'
 
     (OUT / "index.html").write_text(
-        wrap(f"{SITE_TITLE} · 在像素之间，栖迟", SITE_DESC, index_tpl, "home", "/"), encoding="utf-8")
+        wrap(SITE_TITLE, SITE_DESC, index_tpl, "home", "/"), encoding="utf-8")
 
     (OUT / "posts").mkdir(parents=True, exist_ok=True)
     (OUT / "posts" / "index.html").write_text(
